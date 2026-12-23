@@ -59,63 +59,93 @@ internal sealed class Emitter
 	public Emitter Write(byte value)
 	{
 		WriteDelayed();
-		m_stream.Write(value);
+		WriteInvariantInteger(value);
 		return this;
 	}
 
 	public Emitter Write(ushort value)
 	{
 		WriteDelayed();
-		m_stream.Write(value);
+		WriteInvariantInteger(value);
 		return this;
 	}
 
 	public Emitter Write(short value)
 	{
 		WriteDelayed();
-		m_stream.Write(value);
+		WriteInvariantInteger(value);
 		return this;
 	}
 
 	public Emitter Write(uint value)
 	{
 		WriteDelayed();
-		m_stream.Write(value);
+		WriteInvariantInteger(value);
 		return this;
 	}
 
 	public Emitter Write(int value)
 	{
 		WriteDelayed();
-		m_stream.Write(value);
+		WriteInvariantInteger(value);
 		return this;
 	}
 
 	public Emitter Write(ulong value)
 	{
 		WriteDelayed();
-		m_stream.Write(value);
+		WriteInvariantInteger(value);
 		return this;
 	}
 
 	public Emitter Write(long value)
 	{
 		WriteDelayed();
-		m_stream.Write(value);
+		WriteInvariantInteger(value);
 		return this;
 	}
 
 	public Emitter Write(float value)
 	{
 		WriteDelayed();
-		WriteInvariant(value);
+		if (float.IsNaN(value))
+		{
+			m_stream.Write(".nan");
+		}
+		else if (float.IsPositiveInfinity(value))
+		{
+			m_stream.Write(".inf");
+		}
+		else if (float.IsNegativeInfinity(value))
+		{
+			m_stream.Write("-.inf");
+		}
+		else
+		{
+			WriteInvariant(value);
+		}
 		return this;
 	}
 
 	public Emitter Write(double value)
 	{
 		WriteDelayed();
-		WriteInvariant(value);
+		if (double.IsNaN(value))
+		{
+			m_stream.Write(".nan");
+		}
+		else if (double.IsPositiveInfinity(value))
+		{
+			m_stream.Write(".inf");
+		}
+		else if (double.IsNegativeInfinity(value))
+		{
+			m_stream.Write("-.inf");
+		}
+		else
+		{
+			WriteInvariant(value);
+		}
 		return this;
 	}
 
@@ -131,22 +161,51 @@ internal sealed class Emitter
 
 	public Emitter WriteFormat(ReadOnlySpan<char> value)
 	{
+		if (value.Length == 0)
+		{
+			// Empty mapping keys must remain explicit YAML strings. An empty plain
+			// scalar would emit only the colon and lose the original dictionary key.
+			WriteDelayed();
+			m_stream.Write("''");
+			return this;
+		}
+
 		if (value.Length > 0)
 		{
 			WriteDelayed();
 			if (value.Length > 2 && value.StartsWith("m_", StringComparison.Ordinal))
 			{
-				int length = value.Length - 2;
-				char[] buffer = ArrayPool<char>.Shared.Rent(length);
-
-				value[2..].CopyTo(buffer);
-				if (char.IsUpper(buffer[0]))
+				ReadOnlySpan<char> formatted = value[2..];
+				// Unity field names conventionally start with an uppercase letter. When a
+				// custom field produces a YAML implicit scalar after removing the prefix,
+				// preserve the original key so a YAML reader cannot change its type.
+				if (WouldBeImplicitYamlScalar(formatted))
 				{
-					buffer[0] = char.ToLowerInvariant(buffer[0]);
+					m_stream.Write(value);
+					return this;
 				}
-				m_stream.Write(buffer, 0, length);
-
-				ArrayPool<char>.Shared.Return(buffer);
+				int length = formatted.Length;
+				if (length <= StackFormattedKeyLength)
+				{
+					Span<char> buffer = stackalloc char[length];
+					formatted.CopyTo(buffer);
+					if (char.IsUpper(buffer[0]))
+					{
+						buffer[0] = char.ToLowerInvariant(buffer[0]);
+					}
+					m_stream.Write(buffer);
+				}
+				else
+				{
+					char[] buffer = ArrayPool<char>.Shared.Rent(length);
+					formatted.CopyTo(buffer);
+					if (char.IsUpper(buffer[0]))
+					{
+						buffer[0] = char.ToLowerInvariant(buffer[0]);
+					}
+					m_stream.Write(buffer, 0, length);
+					ArrayPool<char>.Shared.Return(buffer);
+				}
 			}
 			else
 			{
@@ -154,6 +213,37 @@ internal sealed class Emitter
 			}
 		}
 		return this;
+	}
+
+	private static bool WouldBeImplicitYamlScalar(ReadOnlySpan<char> value)
+	{
+		if (value.IsEmpty)
+		{
+			return true;
+		}
+
+		if (value.Equals("null", StringComparison.OrdinalIgnoreCase)
+			|| value.Equals("true", StringComparison.OrdinalIgnoreCase)
+			|| value.Equals("false", StringComparison.OrdinalIgnoreCase)
+			|| value.Equals("yes", StringComparison.OrdinalIgnoreCase)
+			|| value.Equals("no", StringComparison.OrdinalIgnoreCase)
+			|| value.Equals("on", StringComparison.OrdinalIgnoreCase)
+			|| value.Equals("off", StringComparison.OrdinalIgnoreCase)
+			|| value.Equals("y", StringComparison.OrdinalIgnoreCase)
+			|| value.Equals("n", StringComparison.OrdinalIgnoreCase)
+			|| value.Equals("~", StringComparison.Ordinal)
+			|| value.Equals("---", StringComparison.Ordinal)
+			|| value.Equals("...", StringComparison.Ordinal))
+		{
+			return true;
+		}
+
+		char first = value[0];
+		// Formatting strips Unity's m_ prefix. Keep the original key whenever
+		// the resulting first character can introduce a YAML indicator.
+		return first is >= '0' and <= '9'
+			or '-' or '+' or '.'
+			or '#' or '&' or '*' or '!' or '|' or '>' or '\'' or '"' or '%' or '@' or '`' or '?' or ':';
 	}
 
 	public Emitter WriteRaw(ReadOnlySpan<char> value)
@@ -233,6 +323,16 @@ internal sealed class Emitter
 		m_stream.Write(buffer[..charsWritten]);
 	}
 
+	private void WriteInvariantInteger<T>(T value) where T : ISpanFormattable
+	{
+		Span<char> buffer = stackalloc char[32];
+		if (!value.TryFormat(buffer, out int charsWritten, default, CultureInfo.InvariantCulture))
+		{
+			throw new InvalidOperationException("The formatted integer did not fit in the buffer.");
+		}
+		m_stream.Write(buffer[..charsWritten]);
+	}
+
 	private void WriteIndent()
 	{
 		if (m_indent > 0)
@@ -253,4 +353,5 @@ internal sealed class Emitter
 	private bool m_isNeedWhitespace = false;
 	private bool m_isNeedSeparator = false;
 	private bool m_isNeedLineBreak = false;
+	private const int StackFormattedKeyLength = 128;
 }

@@ -29,9 +29,7 @@ public static class ImporterFactory
 		instance.BumpMap.HeightScale = .25f;
 		instance.GenerateCubemapE = origin is ICubemap
 			? TextureImporterGenerateCubemap.FullCubemap
-			: instance.Has_TextureShape()
-				? TextureImporterGenerateCubemap.AutoCubemap
-				: TextureImporterGenerateCubemap.None;
+			: TextureImporterGenerateCubemap.None;
 		instance.StreamingMipmaps = data.StreamingMipmaps ? 1 : 0;
 		instance.StreamingMipmapsPriority = data.StreamingMipmapsPriority;
 		instance.IsReadable = data.IsReadable ? 1 : 0;
@@ -167,7 +165,7 @@ public static class ImporterFactory
 						StreamingMipmaps = false;
 						StreamingMipmapsPriority = default;
 						IsReadable = texture3D.IsReadable;
-						Format = texture3D.GetTextureFormat();
+						Format = GetTexture3DFormat(texture3D);
 						MaxTextureSize = CalculateMaxTextureSize(texture3D.Width, texture3D.Height);
 						TextureSettings = texture3D.TextureSettings;
 						TextureType = texture3D.GetLightmapFormat().IsNormalmap()
@@ -180,6 +178,36 @@ public static class ImporterFactory
 					throw new ArgumentException($"Asset type not supported: {asset.GetType().Name}", nameof(asset));
 			}
 		}
+
+		private static TextureFormat GetTexture3DFormat(ITexture3D texture)
+		{
+			GraphicsFormat graphicsFormat = (GraphicsFormat)texture.Format;
+			if (HasLossyTextureFormatConversion(graphicsFormat))
+			{
+				Logger.Warning(LogCategory.Export, $"Texture3D uses graphics format '{graphicsFormat}', which has no exact TextureFormat equivalent. The generated importer will leave the format unset.");
+				return default;
+			}
+
+			try
+			{
+				return graphicsFormat.ToTextureFormat();
+			}
+			catch (Exception exception) when (exception is NotSupportedException or ArgumentOutOfRangeException or NotImplementedException)
+			{
+				Logger.Warning(LogCategory.Export, $"Texture3D uses unsupported graphics format '{graphicsFormat}'. The generated importer will leave the format unset instead of assuming RGBA32.");
+				return default;
+			}
+		}
+
+		private static bool HasLossyTextureFormatConversion(GraphicsFormat format) => format is
+			GraphicsFormat.R8_UInt or GraphicsFormat.R8G8_UInt or GraphicsFormat.R8G8B8_UInt or GraphicsFormat.R8G8B8A8_UInt or
+			GraphicsFormat.R16_UInt or GraphicsFormat.R16G16_UInt or GraphicsFormat.R16G16B16_UInt or GraphicsFormat.R16G16B16A16_UInt or
+			GraphicsFormat.R8_SInt or GraphicsFormat.R8G8_SInt or GraphicsFormat.R8G8B8_SInt or GraphicsFormat.R8G8B8A8_SInt or
+			GraphicsFormat.R16_SInt or GraphicsFormat.R16G16_SInt or GraphicsFormat.R16G16B16_SInt or GraphicsFormat.R16G16B16A16_SInt or
+			GraphicsFormat.B8G8R8A8_SNorm or GraphicsFormat.B8G8R8A8_UInt or GraphicsFormat.B8G8R8A8_SInt or
+			GraphicsFormat.R_BC4_SNorm or GraphicsFormat.RG_BC5_SNorm or GraphicsFormat.RGB_BC6H_SFloat or GraphicsFormat.S8_Uint or
+			GraphicsFormat.RGBA_ASTC4X4_UFloat or GraphicsFormat.RGBA_ASTC5X5_UFloat or GraphicsFormat.RGBA_ASTC6X6_UFloat or
+			GraphicsFormat.RGBA_ASTC8X8_UFloat or GraphicsFormat.RGBA_ASTC10X10_UFloat or GraphicsFormat.RGBA_ASTC12X12_UFloat;
 	}
 
 	public static IIHVImageFormatImporter GenerateIHVImporter(IExportContainer container, ITexture2D origin)

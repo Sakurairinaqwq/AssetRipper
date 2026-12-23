@@ -28,6 +28,42 @@ public class SceneDefinitionTests
 	}
 
 	[Test]
+	public async Task FromPath_RemovesUnitySceneExtension()
+	{
+		SceneDefinition sceneDefinition = SceneDefinition.FromPath("Assets/Scenes/testScene.unity");
+
+		await Assert.That(sceneDefinition.Path).IsEqualTo("Assets/Scenes/testScene");
+		await Assert.That(sceneDefinition.Name).IsEqualTo("testScene");
+	}
+
+	[Test]
+	public async Task FromPath_RemovesUnitySceneExtensionCaseInsensitively()
+	{
+		SceneDefinition sceneDefinition = SceneDefinition.FromPath("Assets/Scenes/testScene.UNITY");
+
+		await Assert.That(sceneDefinition.Path).IsEqualTo("Assets/Scenes/testScene");
+		await Assert.That(sceneDefinition.Name).IsEqualTo("testScene");
+	}
+
+	[Test]
+	public async Task FromPathNormalizesWindowsSeparatorsOnEveryPlatform()
+	{
+		SceneDefinition sceneDefinition = SceneDefinition.FromPath("Assets\\Scenes\\Chapter\\testScene.unity");
+
+		await Assert.That(sceneDefinition.Path).IsEqualTo("Assets/Scenes/Chapter/testScene");
+		await Assert.That(sceneDefinition.Name).IsEqualTo("testScene");
+	}
+
+	[Test]
+	public async Task FromPath_PreservesDotsInSceneName()
+	{
+		SceneDefinition sceneDefinition = SceneDefinition.FromPath("Assets/Scenes/chapter.final");
+
+		await Assert.That(sceneDefinition.Path).IsEqualTo("Assets/Scenes/chapter.final");
+		await Assert.That(sceneDefinition.Name).IsEqualTo("chapter.final");
+	}
+
+	[Test]
 	public async Task FromPath_CreatesSceneDefinitionWithGuid()
 	{
 		SceneDefinition sceneDefinition = SceneDefinition.FromPath("Assets/Scenes/testScene");

@@ -76,7 +76,7 @@ public sealed class SerializedAssetCollection : AssetCollection
 		foreach (ObjectInfo objectInfo in file.Objects)
 		{
 			int classID = objectInfo.TypeID < 0 ? 114 : objectInfo.TypeID;
-			AssetInfo assetInfo = new AssetInfo(collection, objectInfo.FileID, classID);
+			AssetInfo assetInfo = new AssetInfo(collection, objectInfo.FileID, classID, objectInfo.Stripped);
 			IUnityObjectBase? asset = factory.ReadAsset(assetInfo, objectInfo.ObjectData, objectInfo.Type, file);
 			if (asset is not null)
 			{

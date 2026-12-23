@@ -12,7 +12,7 @@ internal sealed class ParentObject : CustomInjectedObjectBase
 		%TAG !u! tag:unity3d.com,2011:
 		--- !u!0 &1
 		ParentObject:
-		  coordinates: {x: 0, y: 0}
+		  coordinates: {x: 0, 'y': 0}
 
 		""";
 

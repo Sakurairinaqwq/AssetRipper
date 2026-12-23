@@ -121,7 +121,7 @@ public sealed class YamlMappingNode : YamlNode, IEnumerable<KeyValuePair<YamlNod
 
 	public void Add(string key, YamlNode value)
 	{
-		YamlScalarNode keyNode = YamlScalarNode.CreatePlain(key);
+		YamlScalarNode keyNode = YamlScalarNode.CreateKey(key);
 		InsertEnd(keyNode, value);
 	}
 
@@ -211,7 +211,7 @@ public sealed class YamlMappingNode : YamlNode, IEnumerable<KeyValuePair<YamlNod
 
 	public void InsertBegin(string key, YamlNode value)
 	{
-		YamlScalarNode keyNode = YamlScalarNode.CreatePlain(key);
+		YamlScalarNode keyNode = YamlScalarNode.CreateKey(key);
 		InsertBegin(keyNode, value);
 	}
 

@@ -7,6 +7,7 @@ using AssetRipper.SourceGenerated.Classes.ClassID_1;
 using AssetRipper.SourceGenerated.Classes.ClassID_1001;
 using AssetRipper.SourceGenerated.Classes.ClassID_18;
 using AssetRipper.SourceGenerated.Classes.ClassID_2;
+using AssetRipper.SourceGenerated.Classes.ClassID_4;
 using AssetRipper.SourceGenerated.Extensions;
 using AssetRipper.SourceGenerated.MarkerInterfaces;
 
@@ -67,12 +68,24 @@ public sealed class PrefabHierarchyObject : GameObjectHierarchyObject, INamed
 		this.WalkPPtrField(walker, Prefab);
 	}
 
-	public static PrefabHierarchyObject Create(ProcessedAssetCollection collection, IGameObject root, IPrefabInstance prefab)
+	public static PrefabHierarchyObject Create(ProcessedAssetCollection collection, IGameObject root, IPrefabInstance prefab, IEnumerable<IGameObject>? hierarchyCandidates = null)
 	{
 		PrefabHierarchyObject prefabHierarchy = collection.CreateAsset((int)ClassIDType.PrefabInstance, (assetInfo) => new PrefabHierarchyObject(assetInfo, root, prefab));
+		if (prefab.AssetInfo.IsStripped)
+		{
+			prefabHierarchy.StrippedAssets.Add(prefab);
+		}
+		HashSet<IPrefabInstance> nestedPrefabs = new();
 
+		// Preserve the shared traversal's repeated-reference ordering while still
+		// allowing it to terminate malformed ancestor cycles.
 		foreach (IEditorExtension asset in root.FetchHierarchy())
 		{
+			if (asset.AssetInfo.IsStripped)
+			{
+				prefabHierarchy.StrippedAssets.Add(asset);
+			}
+
 			switch (asset)
 			{
 				case IGameObject gameObject:
@@ -81,6 +94,48 @@ public sealed class PrefabHierarchyObject : GameObjectHierarchyObject, INamed
 				case IComponent component:
 					prefabHierarchy.Components.Add(component);
 					break;
+			}
+
+			if (asset.PrefabInstance_C18P is { } nestedPrefab && nestedPrefab != prefab && nestedPrefabs.Add(nestedPrefab))
+			{
+				prefabHierarchy.PrefabInstances.Add(nestedPrefab);
+			}
+		}
+
+		if (hierarchyCandidates is not null)
+		{
+			HashSet<IGameObject> includedGameObjects = new(prefabHierarchy.GameObjects);
+			foreach (IGameObject gameObject in hierarchyCandidates)
+			{
+				if (!includedGameObjects.Add(gameObject))
+				{
+					continue;
+				}
+
+				prefabHierarchy.GameObjects.Add(gameObject);
+				if (gameObject.AssetInfo.IsStripped)
+				{
+					prefabHierarchy.StrippedAssets.Add(gameObject);
+				}
+
+				foreach (IComponent component in gameObject.GetComponentAccessList().WhereNotNull())
+				{
+					prefabHierarchy.Components.Add(component);
+					if (component.AssetInfo.IsStripped)
+					{
+						prefabHierarchy.StrippedAssets.Add(component);
+					}
+
+					if (component.PrefabInstance_C18P is { } nestedPrefab && nestedPrefab != prefab && nestedPrefabs.Add(nestedPrefab))
+					{
+						prefabHierarchy.PrefabInstances.Add(nestedPrefab);
+					}
+				}
+
+				if (gameObject.PrefabInstance_C18P is { } gameObjectPrefab && gameObjectPrefab != prefab && nestedPrefabs.Add(gameObjectPrefab))
+				{
+					prefabHierarchy.PrefabInstances.Add(gameObjectPrefab);
+				}
 			}
 		}
 

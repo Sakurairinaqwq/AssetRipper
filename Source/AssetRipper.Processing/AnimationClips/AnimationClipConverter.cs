@@ -2,6 +2,7 @@ using AssetRipper.Assets.Cloning;
 using AssetRipper.Assets.Collections;
 using AssetRipper.Assets.Generics;
 using AssetRipper.Checksum;
+using AssetRipper.Import.Logging;
 using AssetRipper.IO.Endian;
 using AssetRipper.Processing.AnimationClips.Editor;
 using AssetRipper.SourceGenerated;
@@ -85,7 +86,14 @@ public readonly partial struct AnimationClipConverter
 		for (int i = 0; i < bindings.Count; i++)
 		{
 			IGenericBinding binding = bindings[i];
-			int dimension = binding.GetClassID() == ClassIDType.Transform
+			if (binding.GetClassID() is ClassIDType.Transform or ClassIDType.RectTransform && !binding.TransformType().IsValid())
+			{
+				Logger.Warning(LogCategory.Processing, $"AnimationClip '{m_clip.Name}' binding #{i} has unsupported transform attribute {binding.Attribute}. Its channel dimension is unknown, so this and subsequent curve bindings will be skipped to avoid misattributing samples.");
+				m_unsupportedBindingBoundary.FirstCurveIndex = currentCurveIndex;
+				break;
+			}
+			bool isTransform = IsSupportedTransform(binding);
+			int dimension = isTransform
 				? binding.TransformType().GetDimension()
 				: 1;
 
@@ -100,6 +108,11 @@ public readonly partial struct AnimationClipConverter
 		}
 	}
 
+	private static bool IsSupportedTransform(IGenericBinding binding)
+	{
+		return binding.IsTransform() && binding.TransformType().IsValid();
+	}
+
 	private void ProcessStreams(IReadOnlyList<StreamedFrame> streamedFrames)
 	{
 		Span<float> curveValues = [0, 0, 0, 0];
@@ -107,27 +120,63 @@ public readonly partial struct AnimationClipConverter
 		Span<float> outSlopeValues = [0, 0, 0, 0];
 		bool UseNegInfSlopes = m_clip.SupportsNegativeInfinitySlopes();
 
-		if (streamedFrames.Count > 1)
+		bool firstFrameIsPPtrOnly = streamedFrames.Count > 1 && streamedFrames[0].Time == float.MinValue;
+		if (streamedFrames.Count > 1 && float.IsFinite(streamedFrames[0].Time))
 		{
 			streamedFrames[0].Time = 0f; // fix first frame for PPtrCurves to have Time=0 instead of float.MinValue
 		}
-		int frameCount = streamedFrames.Count - 1; // last StreamedFrame is dummy so must be skipped
+		int frameCount = GetRealStreamedFrameCount(streamedFrames);
+		bool warnedIncompleteTransform = false;
+		bool warnedNonFiniteData = false;
 		for (int frameIdx = 0; frameIdx < frameCount; frameIdx++)
 		{
 			// last real frame doesn't need outSlope calculation, and will have inSlope from previous iteration
 			bool doSlopeCalc = frameIdx != frameCount - 1;
 
 			StreamedFrame frame = streamedFrames[frameIdx];
+			if (!float.IsFinite(frame.Time))
+			{
+				if (!warnedNonFiniteData)
+				{
+					Logger.Warning(LogCategory.Processing, $"AnimationClip '{m_clip.Name}' has a streamed frame with a non-finite time. The invalid frame will be skipped.");
+					warnedNonFiniteData = true;
+				}
+				continue;
+			}
+
 			for (int curveIdx = 0; curveIdx < frame.Curves.Length;)
 			{
 				int curveID = frame.Curves[curveIdx].Index;
-				IGenericBinding binding = GetBinding(curveID);
+				if (!TryGetBinding(curveID, out IGenericBinding? binding))
+				{
+					curveIdx++;
+					continue;
+				}
 				string path = GetCurvePath(binding.Path);
 				StreamedCurveKey curve;
-				if (binding.IsTransform())
+				if (IsSupportedTransform(binding))
 				{
 					int transformDim = binding.TransformType().GetDimension();
-					if (frameIdx == 0) // first StreamedFrame only contains PPtrCurves, skip
+					if (!HasCompleteStreamedCurveGroup(frame.Curves, curveIdx, transformDim, curveID))
+					{
+						if (!warnedIncompleteTransform)
+						{
+							Logger.Warning(LogCategory.Processing, $"AnimationClip '{m_clip.Name}' streamed frame {frameIdx} ends in the middle of a {transformDim}-component transform curve. The incomplete curve and remaining frame data will be skipped.");
+							warnedIncompleteTransform = true;
+						}
+						break;
+					}
+					if (!HasFiniteStreamedCurveGroup(frame.Curves, curveIdx, transformDim))
+					{
+						if (!warnedNonFiniteData)
+						{
+							Logger.Warning(LogCategory.Processing, $"AnimationClip '{m_clip.Name}' has a streamed transform curve with a non-finite component. The invalid curve will be skipped.");
+							warnedNonFiniteData = true;
+						}
+						curveIdx += transformDim;
+						continue;
+					}
+					if (frameIdx == 0 && firstFrameIsPPtrOnly)
 					{
 						curveIdx += transformDim;
 						continue;
@@ -137,10 +186,15 @@ public readonly partial struct AnimationClipConverter
 						curve = frame.Curves[curveIdx];
 						if (doSlopeCalc)
 						{
-							if (TryGetNextFrame(streamedFrames, frameIdx, curveID, out StreamedFrame? nextFrame, out int nextCurveIdx))
+							if (TryGetNextFrame(streamedFrames, frameIdx, curveID, transformDim, out StreamedFrame? nextFrame, out int nextCurveIdx))
 							{
-								StreamedCurveKey nextCurve = nextFrame.Curves[nextCurveIdx + offset];
-								curve.CalculateSlopes(frame.Time, nextFrame.Time, nextCurve, UseNegInfSlopes);
+								if (float.IsFinite(nextFrame.Time)
+									&& HasCompleteStreamedCurveGroup(nextFrame.Curves, nextCurveIdx, transformDim, curveID)
+									&& HasFiniteStreamedCurveGroup(nextFrame.Curves, nextCurveIdx, transformDim))
+								{
+									StreamedCurveKey nextCurve = nextFrame.Curves[nextCurveIdx + offset];
+									curve.CalculateSlopes(frame.Time, nextFrame.Time, nextCurve, UseNegInfSlopes);
+								}
 							}
 						}
 						curveValues[offset] = curve.Value;
@@ -152,19 +206,32 @@ public readonly partial struct AnimationClipConverter
 					continue;
 				}
 				curve = frame.Curves[curveIdx];
+				if (!IsFiniteStreamedCurveKey(curve))
+				{
+					if (!warnedNonFiniteData)
+					{
+						Logger.Warning(LogCategory.Processing, $"AnimationClip '{m_clip.Name}' has a streamed curve with a non-finite component. The invalid curve will be skipped.");
+						warnedNonFiniteData = true;
+					}
+					curveIdx++;
+					continue;
+				}
 				if (!binding.IsPPtrCurve()) // Skip slope calculation for PPtrCurves
 				{
-					if (frameIdx == 0) // first StreamedFrame only contains PPtrCurves, skip
+					if (frameIdx == 0 && firstFrameIsPPtrOnly)
 					{
 						curveIdx++;
 						continue;
 					}
 					if (doSlopeCalc)
 					{
-						if (TryGetNextFrame(streamedFrames, frameIdx, curveID, out StreamedFrame? nextFrame, out int nextCurveIdx))
+						if (TryGetNextFrame(streamedFrames, frameIdx, curveID, 1, out StreamedFrame? nextFrame, out int nextCurveIdx))
 						{
 							StreamedCurveKey nextCurve = nextFrame.Curves[nextCurveIdx];
-							curve.CalculateSlopes(frame.Time, nextFrame.Time, nextCurve, UseNegInfSlopes);
+							if (float.IsFinite(nextFrame.Time) && IsFiniteStreamedCurveKey(nextCurve))
+							{
+								curve.CalculateSlopes(frame.Time, nextFrame.Time, nextCurve, UseNegInfSlopes);
+							}
 						}
 					}
 				}
@@ -187,41 +254,139 @@ public readonly partial struct AnimationClipConverter
 		{
 			return;
 		}
+		if (!IsValidDenseSampleRate(dense.SampleRate))
+		{
+			Logger.Warning(LogCategory.Processing, $"AnimationClip '{m_clip.Name}' has an invalid dense sample rate {dense.SampleRate}. Dense curves will be skipped.");
+			return;
+		}
 
 		ReadOnlySpan<float> slopeValues = [0, 0, 0, 0]; // no slopes - 0 values
 
 		float[] rentedArray = ArrayPool<float>.Shared.Rent(dense.SampleArray.Count);
-		dense.SampleArray.CopyTo(rentedArray);
-		ReadOnlySpan<float> curveValues = new(rentedArray, 0, dense.SampleArray.Count);
-
-		for (int frameIndex = 0; frameIndex < dense.FrameCount; frameIndex++)
+		try
 		{
-			float time = frameIndex / dense.SampleRate + dense.BeginTime;
-			int frameOffset = frameIndex * (int)dense.CurveCount;
-			for (int curveIndex = 0; curveIndex < dense.CurveCount;)
+			try
 			{
-				int index = preDenseCurves + curveIndex;
-				IGenericBinding binding = GetBinding(index);
-				string path = GetCurvePath(binding.Path);
-				int framePosition = frameOffset + curveIndex;
-				if (binding.IsTransform())
+				EnsureDenseSampleArrayContainsRequiredSamples(dense.FrameCount, dense.CurveCount, dense.SampleArray.Count);
+			}
+			catch (InvalidDataException exception)
+			{
+				Logger.Warning(LogCategory.Processing, $"AnimationClip '{m_clip.Name}' has truncated dense data. Dense curves will be skipped. {exception.Message}");
+				return;
+			}
+
+			dense.SampleArray.CopyTo(rentedArray);
+			ReadOnlySpan<float> curveValues = new(rentedArray, 0, dense.SampleArray.Count);
+			bool warnedIncompleteTransform = false;
+
+			for (int frameIndex = 0; frameIndex < dense.FrameCount; frameIndex++)
+			{
+				float time = frameIndex / dense.SampleRate + dense.BeginTime;
+				if (!float.IsFinite(time))
 				{
-					AddTransformCurve(time, binding, curveValues, slopeValues, slopeValues, framePosition, path);
-					curveIndex += binding.TransformType().GetDimension();
+					Logger.Warning(LogCategory.Processing, $"AnimationClip '{m_clip.Name}' dense sample time became non-finite at frame {frameIndex}. Remaining dense curves will be skipped.");
+					break;
 				}
-				else if (binding.CustomType == (byte)BindingCustomType.None)
+				int frameOffset = frameIndex * (int)dense.CurveCount;
+				for (int curveIndex = 0; curveIndex < dense.CurveCount;)
 				{
-					AddDefaultCurve(binding, path, time, dense.SampleArray[framePosition]);
-					curveIndex++;
-				}
-				else
-				{
-					AddCustomCurve(binding, path, time, dense.SampleArray[framePosition]);
-					curveIndex++;
+					int index = preDenseCurves + curveIndex;
+					if (!TryGetBinding(index, out IGenericBinding? binding))
+					{
+						break;
+					}
+					string path = GetCurvePath(binding.Path);
+					int framePosition = frameOffset + curveIndex;
+					if (IsSupportedTransform(binding))
+					{
+						int dimension = binding.TransformType().GetDimension();
+						if (!HasCompleteCurveGroup(curveIndex, (int)dense.CurveCount, dimension))
+						{
+							if (!warnedIncompleteTransform)
+							{
+								Logger.Warning(LogCategory.Processing, $"AnimationClip '{m_clip.Name}' dense data ends in the middle of a {dimension}-component transform curve. The incomplete curve and remaining dense data will be skipped.");
+								warnedIncompleteTransform = true;
+							}
+							break;
+						}
+						AddTransformCurve(time, binding, curveValues, slopeValues, slopeValues, framePosition, path);
+						curveIndex += dimension;
+					}
+					else if (binding.CustomType == (byte)BindingCustomType.None)
+					{
+						AddDefaultCurve(binding, path, time, dense.SampleArray[framePosition]);
+						curveIndex++;
+					}
+					else
+					{
+						AddCustomCurve(binding, path, time, dense.SampleArray[framePosition]);
+						curveIndex++;
+					}
 				}
 			}
 		}
-		ArrayPool<float>.Shared.Return(rentedArray);
+		finally
+		{
+			ArrayPool<float>.Shared.Return(rentedArray);
+		}
+	}
+
+	internal static void EnsureDenseSampleArrayContainsRequiredSamples(long frameCount, long curveCount, int sampleCount)
+	{
+		if (frameCount < 0 || curveCount < 0 || sampleCount < 0
+			|| (curveCount != 0 && frameCount > sampleCount / curveCount))
+		{
+			throw new InvalidDataException($"Dense clip declares {frameCount} frames and {curveCount} curves, but has only {sampleCount} samples.");
+		}
+	}
+
+	internal static bool HasCompleteCurveGroup(int curveIndex, int curveCount, int dimension)
+	{
+		return curveIndex >= 0 && curveCount >= 0 && dimension > 0
+			&& curveIndex <= curveCount && dimension <= curveCount - curveIndex;
+	}
+
+	internal static bool IsValidDenseSampleRate(float sampleRate) => float.IsFinite(sampleRate) && sampleRate > 0;
+
+	internal static bool HasCompleteStreamedCurveGroup(ReadOnlySpan<StreamedCurveKey> curves, int curveIndex, int dimension, int firstCurveIndex)
+	{
+		if (curveIndex < 0 || dimension <= 0 || firstCurveIndex > int.MaxValue - (dimension - 1)
+			|| curveIndex > curves.Length || dimension > curves.Length - curveIndex)
+		{
+			return false;
+		}
+
+		for (int offset = 0; offset < dimension; offset++)
+		{
+			if (curves[curveIndex + offset].Index != firstCurveIndex + offset)
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	internal static bool IsFiniteStreamedCurveKey(StreamedCurveKey curve) =>
+		float.IsFinite(curve.Coefficient.X)
+		&& float.IsFinite(curve.Coefficient.Y)
+		&& float.IsFinite(curve.Coefficient.Z)
+		&& float.IsFinite(curve.Value);
+
+	internal static bool HasFiniteStreamedCurveGroup(ReadOnlySpan<StreamedCurveKey> curves, int curveIndex, int dimension)
+	{
+		if (curveIndex < 0 || dimension <= 0 || curveIndex > curves.Length || dimension > curves.Length - curveIndex)
+		{
+			return false;
+		}
+
+		for (int offset = 0; offset < dimension; offset++)
+		{
+			if (!IsFiniteStreamedCurveKey(curves[curveIndex + offset]))
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private void ProcessConstant(ConstantClip constant, int preConstantCurves, float lastFrame)
@@ -232,42 +397,67 @@ public readonly partial struct AnimationClipConverter
 		}
 
 		float[] rentedArray = ArrayPool<float>.Shared.Rent(constant.Data.Count);
-		constant.Data.CopyTo(rentedArray);
-		ReadOnlySpan<float> curveValues = new(rentedArray, 0, constant.Data.Count);
-
-		ReadOnlySpan<float> slopeValues = [0, 0, 0, 0]; // no slopes - 0 values
-
-		float time = 0f;
-		int Is1or2Frames = time == lastFrame ? 1 : 2; // a constant curve can be made with 1 or 2 frames
-		for (int i = 0; i < Is1or2Frames; i++, time += lastFrame)
+		try
 		{
-			for (int curveIndex = 0; curveIndex < constant.Data.Count;)
+			constant.Data.CopyTo(rentedArray);
+			ReadOnlySpan<float> curveValues = new(rentedArray, 0, constant.Data.Count);
+
+			ReadOnlySpan<float> slopeValues = [0, 0, 0, 0]; // no slopes - 0 values
+
+			float time = 0f;
+			int Is1or2Frames = time == lastFrame ? 1 : 2; // a constant curve can be made with 1 or 2 frames
+			bool warnedIncompleteTransform = false;
+			for (int i = 0; i < Is1or2Frames; i++, time += lastFrame)
 			{
-				int index = preConstantCurves + curveIndex;
-				IGenericBinding binding = GetBinding(index);
-				string path = GetCurvePath(binding.Path);
-				if (binding.IsTransform())
+				for (int curveIndex = 0; curveIndex < constant.Data.Count;)
 				{
-					AddTransformCurve(time, binding, curveValues, slopeValues, slopeValues, curveIndex, path);
-					curveIndex += binding.TransformType().GetDimension();
-				}
-				else if (binding.CustomType == (byte)BindingCustomType.None)
-				{
-					AddDefaultCurve(binding, path, time, constant.Data[curveIndex]);
-					curveIndex++;
-				}
-				else
-				{
-					AddCustomCurve(binding, path, time, constant.Data[curveIndex]);
-					curveIndex++;
+					int index = preConstantCurves + curveIndex;
+					if (!TryGetBinding(index, out IGenericBinding? binding))
+					{
+						break;
+					}
+					string path = GetCurvePath(binding.Path);
+					if (IsSupportedTransform(binding))
+					{
+						int dimension = binding.TransformType().GetDimension();
+						if (!HasCompleteCurveGroup(curveIndex, constant.Data.Count, dimension))
+						{
+							if (!warnedIncompleteTransform)
+							{
+								Logger.Warning(LogCategory.Processing, $"AnimationClip '{m_clip.Name}' constant data ends in the middle of a {dimension}-component transform curve. The incomplete curve and remaining constant data will be skipped.");
+								warnedIncompleteTransform = true;
+							}
+							break;
+						}
+						AddTransformCurve(time, binding, curveValues, slopeValues, slopeValues, curveIndex, path);
+						curveIndex += dimension;
+					}
+					else if (binding.CustomType == (byte)BindingCustomType.None)
+					{
+						AddDefaultCurve(binding, path, time, constant.Data[curveIndex]);
+						curveIndex++;
+					}
+					else
+					{
+						AddCustomCurve(binding, path, time, constant.Data[curveIndex]);
+						curveIndex++;
+					}
 				}
 			}
 		}
-		ArrayPool<float>.Shared.Return(rentedArray);
+		finally
+		{
+			ArrayPool<float>.Shared.Return(rentedArray);
+		}
 	}
 
 	private void AddCustomCurve(IGenericBinding binding, string path, float time, float value, float inTangent = 0, float outTangent = 0)
 	{
+		if (!AreValidCurveValues(time, value, inTangent, outTangent))
+		{
+			return;
+		}
+
 		switch ((BindingCustomType)binding.CustomType)
 		{
 			case BindingCustomType.AnimatorMuscle:
@@ -292,6 +482,17 @@ public readonly partial struct AnimationClipConverter
 	private void AddTransformCurve(float time, IGenericBinding binding, ReadOnlySpan<float> curveValues,
 		ReadOnlySpan<float> inSlopeValues, ReadOnlySpan<float> outSlopeValues, int offset, string path)
 	{
+		int dimension = binding.TransformType().GetDimension();
+		if (!float.IsFinite(time)
+			|| offset < 0 || offset > curveValues.Length || dimension > curveValues.Length - offset
+			|| dimension > inSlopeValues.Length || dimension > outSlopeValues.Length
+			|| !ContainsOnlyFiniteValues(curveValues.Slice(offset, dimension))
+			|| !ContainsOnlyValidSlopes(inSlopeValues[..dimension])
+			|| !ContainsOnlyValidSlopes(outSlopeValues[..dimension]))
+		{
+			return;
+		}
+
 		switch (binding.TransformType())
 		{
 			case TransformType.Translation:
@@ -448,6 +649,11 @@ public readonly partial struct AnimationClipConverter
 
 	private void AddDefaultCurve(IGenericBinding binding, string path, float time, float value, float inTangent = 0, float outTangent = 0)
 	{
+		if (!AreValidCurveValues(time, value, inTangent, outTangent))
+		{
+			return;
+		}
+
 		switch (binding.GetClassID())
 		{
 			case ClassIDType.GameObject:
@@ -547,6 +753,33 @@ public readonly partial struct AnimationClipConverter
 		floatKey.SetValues(Version, time, value, inTangent, outTangent, DefaultFloatWeight);
 	}
 
+	private static bool AreValidCurveValues(float time, float value, float inTangent, float outTangent) =>
+		float.IsFinite(time) && float.IsFinite(value) && !float.IsNaN(inTangent) && !float.IsNaN(outTangent);
+
+	private static bool ContainsOnlyFiniteValues(ReadOnlySpan<float> values)
+	{
+		foreach (float value in values)
+		{
+			if (!float.IsFinite(value))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static bool ContainsOnlyValidSlopes(ReadOnlySpan<float> values)
+	{
+		foreach (float value in values)
+		{
+			if (float.IsNaN(value))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
 	private void AddPPtrKeyframe(in CurveData curveData, float time, int index)
 	{
 		if (!m_pptrs.TryGetValue(curveData, out IPPtrCurve? curve))
@@ -566,30 +799,42 @@ public readonly partial struct AnimationClipConverter
 			m_pptrs.Add(curveData, curve);
 		}
 
-		IPPtr_Object? value = index < 0 ? null : ClipBindingConstant.PptrCurveMapping[index];
+		AccessListBase<IPPtr_Object> pptrCurveMapping = ClipBindingConstant.PptrCurveMapping;
+		int mappingIndex = GetPPtrMappingIndex(index, pptrCurveMapping.Count);
+		IPPtr_Object? value = mappingIndex < 0 ? null : pptrCurveMapping[mappingIndex];
 		IPPtrKeyframe key = curve.Curve.AddNew();
 		key.Time = time;
 		key.Value.CopyValues(value, new PPtrConverter(m_clip));
 	}
 
-	private IGenericBinding GetBinding(int index)
+	internal static int GetPPtrMappingIndex(int index, int mappingCount) => index >= 0 && index < mappingCount ? index : -1;
+
+	private bool TryGetBinding(int index, [NotNullWhen(true)] out IGenericBinding? binding)
 	{
-		if (m_bindingsCache.TryGetValue(index, out IGenericBinding? binding))
+		if (index < m_unsupportedBindingBoundary.FirstCurveIndex && m_bindingsCache.TryGetValue(index, out binding))
 		{
-			return binding;
+			return true;
 		}
-		throw new ArgumentException($"Binding with index {index} hasn't been found", nameof(index));
+		binding = null;
+		return false;
 	}
 
-	private static bool TryGetNextFrame(IReadOnlyList<StreamedFrame> streamedFrames, int currentFrame, int curveID, [MaybeNullWhen(false)] out StreamedFrame nextFrame, out int curveIdx)
+	private static bool TryGetNextFrame(IReadOnlyList<StreamedFrame> streamedFrames, int currentFrame, int curveID, int dimension, [MaybeNullWhen(false)] out StreamedFrame nextFrame, out int curveIdx)
 	{
 		for (int frameIndex = currentFrame + 1; frameIndex < streamedFrames.Count; frameIndex++)
 		{
 			nextFrame = streamedFrames[frameIndex];
+			if (!float.IsFinite(nextFrame.Time))
+			{
+				continue;
+			}
+
 			for (curveIdx = 0; curveIdx < nextFrame.Curves.Length; curveIdx++)
 			{
 				StreamedCurveKey curve = nextFrame.Curves[curveIdx];
-				if (curve.Index == curveID)
+				if (curve.Index == curveID
+					&& HasCompleteStreamedCurveGroup(nextFrame.Curves, curveIdx, dimension, curveID)
+					&& HasFiniteStreamedCurveGroup(nextFrame.Curves, curveIdx, dimension))
 				{
 					return true;
 				}
@@ -619,23 +864,28 @@ public readonly partial struct AnimationClipConverter
 			return [];
 		}
 
-		int byteCount = clip.Data.Count * sizeof(uint);
+		int byteCount = CalculateStreamedClipByteCount(clip.Data.Count);
 		byte[] rentedArray = ArrayPool<byte>.Shared.Rent(byteCount);
-		Span<byte> buffer = rentedArray.AsSpan(0, byteCount);
-
-		List<StreamedFrame> frames = new();
-		AssetCollection collection = m_clip.Collection;
-		CopyDataToBuffer(clip, collection, buffer);
-
-		EndianSpanReader reader = new(buffer, collection.EndianType);
-		while (reader.Position < reader.Length)
+		try
 		{
-			StreamedFrame frame = new();
-			frame.Read(ref reader, collection.Version);
-			frames.Add(frame);
+			Span<byte> buffer = rentedArray.AsSpan(0, byteCount);
+			List<StreamedFrame> frames = new();
+			AssetCollection collection = m_clip.Collection;
+			CopyDataToBuffer(clip, collection, buffer);
+
+			EndianSpanReader reader = new(buffer, collection.EndianType);
+			while (reader.Position < reader.Length)
+			{
+				StreamedFrame frame = new();
+				frame.Read(ref reader, collection.Version);
+				frames.Add(frame);
+			}
+			return frames;
 		}
-		ArrayPool<byte>.Shared.Return(rentedArray);
-		return frames;
+		finally
+		{
+			ArrayPool<byte>.Shared.Return(rentedArray);
+		}
 
 		static bool CpuEndiannessMatchesCollection(AssetCollection collection)
 		{
@@ -654,7 +904,7 @@ public readonly partial struct AnimationClipConverter
 			{
 				for (int i = 0; i < clip.Data.Count; i++)
 				{
-					if (BitConverter.IsLittleEndian)
+					if (collection.EndianType is EndianType.LittleEndian)
 					{
 						BinaryPrimitives.WriteUInt32LittleEndian(buffer.Slice(i * sizeof(uint)), clip.Data[i]);
 					}
@@ -667,25 +917,51 @@ public readonly partial struct AnimationClipConverter
 		}
 	}
 
+	internal static int CalculateStreamedClipByteCount(int wordCount)
+	{
+		if (wordCount < 0 || wordCount > int.MaxValue / sizeof(uint))
+		{
+			throw new InvalidDataException($"Streamed clip word count {wordCount} exceeds the supported byte-buffer size.");
+		}
+		return wordCount * sizeof(uint);
+	}
+
 	private float CalculateLastConstantTime(IReadOnlyList<StreamedFrame> streamedFrames, float stopTime)
 	{
-		if (stopTime == 0f || streamedFrames.Count <= 1) // streamedFrames[streamedFrames.Count-1] has dummy Infinity Time
+		if (!float.IsFinite(stopTime) || stopTime < 0)
+		{
+			Logger.Warning(LogCategory.Processing, $"AnimationClip '{m_clip.Name}' has an invalid stop time {stopTime}. Constant curves will use time zero.");
+			return 0f;
+		}
+		int realFrameCount = GetRealStreamedFrameCount(streamedFrames);
+		if (stopTime == 0f || realFrameCount <= 1)
 		{
 			return stopTime;
 		}
 		float sampleRate = m_clip.SampleRate_C74;
+		if (!TryGetLastFrameIndex(stopTime, sampleRate, out int lastFrame))
+		{
+			Logger.Warning(LogCategory.Processing, $"AnimationClip '{m_clip.Name}' has an invalid sample rate or stop time range. The constant curve stop time will be used without streamed-frame adjustment.");
+			return stopTime;
+		}
 		// using frame indexes for precise calculation
-		int lastFrame = (int)float.Round(stopTime * sampleRate);
-		StreamedFrame lastStreamedFrame = streamedFrames[streamedFrames.Count - 2];
+		StreamedFrame lastStreamedFrame = streamedFrames[realFrameCount - 1];
+		if (!float.IsFinite(lastStreamedFrame.Time))
+		{
+			return stopTime;
+		}
 		// careful of streamedFrames[0], has Time=float.MinValue
-		int lastSFFrame = lastStreamedFrame.Time > 0 ? (int)float.Round(lastStreamedFrame.Time * sampleRate) : 0;
+		int lastSFFrame = 0;
+		if (lastStreamedFrame.Time > 0 && !TryGetLastFrameIndex(lastStreamedFrame.Time, sampleRate, out lastSFFrame))
+		{
+			return stopTime;
+		}
 		if (lastFrame - lastSFFrame == 1)
 		{
 			// check if last StreamedFrame has a PPtrCurve, because it adds 1 extra frame to MuscleClip.StopTime
 			foreach (StreamedCurveKey curve in lastStreamedFrame.Curves)
 			{
-				IGenericBinding binding = GetBinding(curve.Index);
-				if (binding.IsPPtrCurve())
+				if (TryGetBinding(curve.Index, out IGenericBinding? binding) && binding.IsPPtrCurve())
 				{
 					// careful of streamedFrames[0], has Time=float.MinValue
 					return lastStreamedFrame.Time > 0 ? lastStreamedFrame.Time : 0f;
@@ -693,6 +969,33 @@ public readonly partial struct AnimationClipConverter
 			}
 		}
 		return stopTime;
+	}
+
+	internal static bool TryGetLastFrameIndex(float stopTime, float sampleRate, out int frameIndex)
+	{
+		frameIndex = 0;
+		if (!float.IsFinite(stopTime) || stopTime < 0 || !IsValidDenseSampleRate(sampleRate))
+		{
+			return false;
+		}
+
+		double roundedFrame = Math.Round((double)stopTime * sampleRate);
+		if (!double.IsFinite(roundedFrame) || roundedFrame < int.MinValue || roundedFrame > int.MaxValue)
+		{
+			return false;
+		}
+
+		frameIndex = (int)roundedFrame;
+		return true;
+	}
+
+	private static int GetRealStreamedFrameCount(IReadOnlyList<StreamedFrame> streamedFrames)
+	{
+		if (streamedFrames.Count > 0 && float.IsPositiveInfinity(streamedFrames[^1].Time))
+		{
+			return streamedFrames.Count - 1;
+		}
+		return streamedFrames.Count;
 	}
 
 	private static string GetReversedPath([ConstantExpected] string prefix, uint hash)
@@ -722,10 +1025,16 @@ public readonly partial struct AnimationClipConverter
 	private readonly Dictionary<string, IVector3Curve> m_eulers = new();
 	private readonly Dictionary<CurveData, IFloatCurve> m_floats = new();
 	private readonly Dictionary<CurveData, IPPtrCurve> m_pptrs = new();
+	private readonly UnsupportedBindingBoundary m_unsupportedBindingBoundary = new();
 
 	private readonly PathChecksumCache m_checksumCache;
 	private readonly IAnimationClip m_clip;
 	private readonly CustomCurveResolver m_customCurveResolver;
 	private readonly Dictionary<int, IGenericBinding> m_bindingsCache = new(); //cache results from GetBinding(curveID)
+
+	private sealed class UnsupportedBindingBoundary
+	{
+		public int FirstCurveIndex = int.MaxValue;
+	}
 	private IAnimationClipBindingConstant ClipBindingConstant => m_clip.ClipBindingConstant_C74!; //This class only supports 4.3 and newer.
 }

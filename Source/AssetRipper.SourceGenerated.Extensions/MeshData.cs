@@ -1,6 +1,11 @@
 ﻿using AssetRipper.Numerics;
 using AssetRipper.SourceGenerated.Classes.ClassID_43;
 using AssetRipper.SourceGenerated.Enums;
+using AssetRipper.SourceGenerated.Subclasses.BlendShapeData;
+using AssetRipper.SourceGenerated.Subclasses.BlendShapeVertex;
+using AssetRipper.SourceGenerated.Subclasses.MeshBlendShape;
+using AssetRipper.SourceGenerated.Subclasses.MeshBlendShapeChannel;
+using AssetRipper.SourceGenerated.Subclasses.MeshBlendShapeVertex;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 
@@ -24,6 +29,8 @@ public readonly record struct MeshData(
 	uint[] ProcessedIndexBuffer,
 	SubMeshData[] SubMeshes)
 {
+	public BlendShapeFrame[]? BlendShapes { get; init; }
+
 	public static MeshData Empty => new([], null, null, null, null, null, null, null, null, null, null, null, null, [], [], []);
 
 	[MemberNotNullWhen(true, nameof(Normals))]
@@ -107,7 +114,7 @@ public readonly record struct MeshData(
 
 	public IndexFormat IndexFormat => Vertices.Length > ushort.MaxValue ? IndexFormat.UInt32 : IndexFormat.UInt16;
 
-	public Vector3 TryGetVertexAtIndex(uint index) => Vertices[index];
+	public Vector3 TryGetVertexAtIndex(uint index) => index < (uint)Vertices.Length ? Vertices[index] : default;
 	public Vector3 TryGetNormalAtIndex(uint index) => TryGetAtIndex(Normals, index);
 	public Vector4 TryGetTangentAtIndex(uint index)
 	{
@@ -177,15 +184,131 @@ public readonly record struct MeshData(
 		}
 		else
 		{
-			meshData = new MeshData(vertices, normals, tangents, colors, uv0, uv1, uv2, uv3, uv4, uv5, uv6, uv7, skin, bindpose, processedIndexBuffer, subMeshes);
+			meshData = new MeshData(vertices, normals, tangents, colors, uv0, uv1, uv2, uv3, uv4, uv5, uv6, uv7, skin, bindpose, processedIndexBuffer, subMeshes)
+			{
+				BlendShapes = ReadBlendShapes(mesh),
+			};
 			return true;
 		}
 	}
 
+	private static BlendShapeFrame[]? ReadBlendShapes(IMesh mesh)
+	{
+		if (mesh.Has_Shapes())
+		{
+			return ReadModernBlendShapes(mesh.Shapes);
+		}
+		if (mesh.Has_ShapesList())
+		{
+			return ReadLegacyBlendShapes(mesh);
+		}
+		return null;
+	}
+
+	private static BlendShapeFrame[]? ReadModernBlendShapes(IBlendShapeData data)
+	{
+		if (data.Channels.Count == 0 || data.Shapes.Count == 0 || data.Vertices.Count == 0)
+		{
+			return null;
+		}
+
+		List<BlendShapeFrame> frames = [];
+		foreach (IMeshBlendShapeChannel channel in data.Channels)
+		{
+			int firstFrame = channel.FrameIndex < int.MaxValue ? (int)channel.FrameIndex : -1;
+			int frameCount = channel.FrameCount < int.MaxValue ? (int)channel.FrameCount : -1;
+			if (firstFrame < 0 || frameCount <= 0 || firstFrame >= data.Shapes.Count)
+			{
+				continue;
+			}
+
+			int lastFrame = GetBlendShapeEndFrameIndex(data.Shapes.Count, firstFrame, frameCount);
+			for (int frameIndex = firstFrame; frameIndex < lastFrame; frameIndex++)
+			{
+				IMeshBlendShape shape = data.Shapes[frameIndex];
+				BlendShapeVertexDelta[] vertices = ReadVertices(data.Vertices, shape.FirstVertex, shape.VertexCount);
+				if (vertices.Length == 0)
+				{
+					continue;
+				}
+
+				float weight = frameIndex < data.FullWeights.Count ? data.FullWeights[frameIndex] : 100f;
+				string name = channel.Name_R?.String ?? $"BlendShape_{frames.Count}";
+				frames.Add(new BlendShapeFrame(name, weight, vertices));
+			}
+		}
+		return frames.Count == 0 ? null : frames.ToArray();
+	}
+
+	private static int GetBlendShapeEndFrameIndex(int shapeCount, int firstFrame, int frameCount)
+	{
+		return (int)Math.Min(shapeCount, (long)firstFrame + frameCount);
+	}
+
+	private static BlendShapeFrame[]? ReadLegacyBlendShapes(IMesh mesh)
+	{
+		if (!mesh.Has_ShapesList())
+		{
+			return null;
+		}
+		var shapes = mesh.ShapesList;
+		var shapeVertices = mesh.ShapeVertices;
+		if (shapes is null || shapeVertices is null || shapes.Count == 0 || shapeVertices.Count == 0)
+		{
+			return null;
+		}
+
+		List<BlendShapeFrame> frames = [];
+		foreach (IMeshBlendShape shape in shapes)
+		{
+			BlendShapeVertexDelta[] vertices = ReadVertices(shapeVertices, shape.FirstVertex, shape.VertexCount);
+			if (vertices.Length > 0)
+			{
+				frames.Add(new BlendShapeFrame(shape.Name_R?.String ?? $"BlendShape_{frames.Count}", 100f, vertices));
+			}
+		}
+		return frames.Count == 0 ? null : frames.ToArray();
+	}
+
+	private static BlendShapeVertexDelta[] ReadVertices(IReadOnlyList<BlendShapeVertex> source, uint firstVertex, uint vertexCount)
+	{
+		if (firstVertex >= source.Count || vertexCount == 0)
+		{
+			return [];
+		}
+
+		int start = (int)firstVertex;
+		int count = (int)Math.Min((uint)(source.Count - start), vertexCount);
+		BlendShapeVertexDelta[] result = new BlendShapeVertexDelta[count];
+		for (int i = 0; i < count; i++)
+		{
+			BlendShapeVertex vertex = source[start + i];
+			result[i] = new BlendShapeVertexDelta((uint)Math.Max(vertex.Index, 0), vertex.Vertex.CastToStruct(), vertex.Normal.CastToStruct(), vertex.Tangent.CastToStruct());
+		}
+		return result;
+	}
+
+	private static BlendShapeVertexDelta[] ReadVertices(IReadOnlyList<MeshBlendShapeVertex> source, uint firstVertex, uint vertexCount)
+	{
+		if (firstVertex >= source.Count || vertexCount == 0)
+		{
+			return [];
+		}
+
+		int start = (int)firstVertex;
+		int count = (int)Math.Min((uint)(source.Count - start), vertexCount);
+		BlendShapeVertexDelta[] result = new BlendShapeVertexDelta[count];
+		for (int i = 0; i < count; i++)
+		{
+			MeshBlendShapeVertex vertex = source[start + i];
+			result[i] = new BlendShapeVertexDelta((uint)Math.Max(vertex.Index, 0), vertex.Vertex.CastToStruct(), vertex.Normal.CastToStruct(), vertex.Tangent.CastToStruct());
+		}
+		return result;
+	}
 	[MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
 	private static T TryGetAtIndex<T>(T[]? array, uint index) where T : struct
 	{
-		return array is null or { Length: 0 } ? default : array[index];
+		return array is not null && index < (uint)array.Length ? array[index] : default;
 	}
 
 	public Vector2[]? GetUV(int uvSetIndex)

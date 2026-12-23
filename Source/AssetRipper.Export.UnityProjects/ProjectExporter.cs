@@ -73,6 +73,7 @@ public sealed partial class ProjectExporter
 
 	public void Export(GameBundle fileCollection, CoreConfiguration options, FileSystem fileSystem)
 	{
+		using AssetExportPathCache pathCache = AssetExportPathCache.BeginScope();
 		EventExportPreparationStarted?.Invoke();
 		List<IExportCollection> collections = CreateCollections(fileCollection);
 		EventExportPreparationFinished?.Invoke();
@@ -103,12 +104,13 @@ public sealed partial class ProjectExporter
 
 	private List<IExportCollection> CreateCollections(GameBundle fileCollection)
 	{
+		using AssetGuidOrdinalCache guidOrdinals = AssetGuidOrdinalCache.BeginScope(fileCollection);
 		List<IExportCollection> collections = new();
 		HashSet<IUnityObjectBase> queued = new();
 
 		foreach (IUnityObjectBase asset in fileCollection.FetchAssets())
 		{
-			if (!queued.Contains(asset))
+			if (queued.Add(asset))
 			{
 				IExportCollection collection = CreateCollection(asset);
 				foreach (IUnityObjectBase element in collection.Assets)

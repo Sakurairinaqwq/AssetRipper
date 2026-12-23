@@ -1,6 +1,8 @@
 using AssetRipper.IO.Endian;
 using AssetRipper.IO.Files.BundleFiles;
 using AssetRipper.IO.Files.BundleFiles.FileStream;
+using AssetRipper.IO.Files.Exceptions;
+using AssetRipper.IO.Files.ResourceFiles;
 using AssetRipper.IO.Files.Streams.Smart;
 
 namespace AssetRipper.IO.Files.Tests;
@@ -79,6 +81,147 @@ public class FileStreamTests
 	}
 
 	[Test]
+	public async Task ReadsPublishedArknightsCustomCompressionBundle()
+	{
+		const string resourceName = "AssetRipper.IO.Files.Tests.Samples.arknights-2.5.04-custom-compression.unityfs";
+		using Stream fixture = typeof(FileStreamTests).Assembly.GetManifestResourceStream(resourceName)
+			?? throw new InvalidOperationException($"Missing embedded UnityFS fixture {resourceName}.");
+		using MemoryStream fixtureBytes = new();
+		fixture.CopyTo(fixtureBytes);
+		byte[] input = fixtureBytes.ToArray();
+		await Assert.That(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(input)))
+			.IsEqualTo("5B4581AABFD58FFF63017E178536CEEC2A7CE8CBB93E4ABAF16D3B42E98F6305");
+
+		using SmartStream stream = SmartStream.CreateMemory(input);
+		using FileStreamBundleFile bundle = new();
+		bundle.Read(stream);
+
+		await Assert.That(bundle.BlocksInfo.StorageBlocks.Length).IsGreaterThan(1);
+		await Assert.That(bundle.BlocksInfo.StorageBlocks.All(block => block.CompressionType == CompressionType.Lzham)).IsTrue();
+		await Assert.That(bundle.ResourceFiles.Count).IsEqualTo(1);
+		byte[] mainData = bundle.ResourceFiles.Single().ToByteArray();
+		await Assert.That(mainData.Length).IsGreaterThan(0);
+
+		bundle.ReadContentsRecursively();
+		await Assert.That(bundle.FetchSerializedFiles().Count()).IsGreaterThan(0);
+		await Assert.That(bundle.FailedFiles).IsEmpty();
+	}
+
+	[Test]
+	public async Task MalformedTypeFiveMetadataKeepsCustomCompressionDiagnostic()
+	{
+		FileStreamBundleHeader header = new()
+		{
+			Version = BundleVersion.BF_350_4x,
+			UnityWebBundleVersion = "5.0.0",
+			UnityWebMinimumRevision = "5.0.0",
+			CompressedBlocksInfoSize = 1,
+			UncompressedBlocksInfoSize = 1,
+			CompressionType = CompressionType.ArknightsCustom,
+		};
+		using MemoryStream bundleData = new();
+		header.Write(bundleData);
+		header.Size = bundleData.Length + 1;
+		bundleData.SetLength(0);
+		header.Write(bundleData);
+		bundleData.WriteByte(0x00);
+		bundleData.Position = 0;
+
+		using SmartStream stream = SmartStream.CreateMemory(bundleData.ToArray());
+		using FileStreamBundleFile bundle = new();
+		InvalidDataException? exception = null;
+		try
+		{
+			bundle.Read(stream);
+		}
+		catch (InvalidDataException actual)
+		{
+			exception = actual;
+		}
+
+		await Assert.That(exception?.Message).Contains("Arknights custom LZ4 metadata block is invalid");
+		await Assert.That(exception?.Message).DoesNotContain("LZHAM");
+	}
+
+	[Test]
+	public async Task InvalidTypeFourMetadataReportsStandardLzhamUnsupported()
+	{
+		FileStreamBundleHeader header = new()
+		{
+			Version = BundleVersion.BF_350_4x,
+			UnityWebBundleVersion = "5.0.0",
+			UnityWebMinimumRevision = "5.0.0",
+			CompressedBlocksInfoSize = 1,
+			UncompressedBlocksInfoSize = 1,
+			CompressionType = CompressionType.Lzham,
+		};
+		using MemoryStream bundleData = new();
+		header.Write(bundleData);
+		header.Size = bundleData.Length + 1;
+		bundleData.SetLength(0);
+		header.Write(bundleData);
+		bundleData.WriteByte(0x00);
+		bundleData.Position = 0;
+
+		using SmartStream stream = SmartStream.CreateMemory(bundleData.ToArray());
+		using FileStreamBundleFile bundle = new();
+		await Assert.That(() => bundle.Read(stream)).Throws<UnsupportedBundleDecompression>();
+	}
+
+	[Test]
+	public async Task BundleReadReleasesEntryReferenceAfterResourceFileTakesOwnership()
+	{
+		byte[] payload = [1, 3, 5, 7, 9];
+		byte[] metadata;
+		using (MemoryStream metadataStream = new())
+		{
+			using EndianWriter writer = new(metadataStream, EndianType.BigEndian);
+			new Hash128().Write(writer);
+			writer.Write(1);
+			writer.Write((uint)payload.Length);
+			writer.Write((uint)payload.Length);
+			writer.Write((ushort)CompressionType.None);
+			writer.Write(0L);
+			writer.Write(1);
+			new FileStreamNode { Offset = 0, Size = payload.Length, Path = "resource.bin" }.Write(writer);
+			metadata = metadataStream.ToArray();
+		}
+
+		FileStreamBundleHeader header = new()
+		{
+			Version = BundleVersion.BF_StorageBlockOffsets,
+			UnityWebBundleVersion = "5.x.x",
+			UnityWebMinimumRevision = "6000.7.0b2",
+			CompressedBlocksInfoSize = metadata.Length,
+			UncompressedBlocksInfoSize = metadata.Length,
+			Flags = BundleFlags.BlocksAndDirectoryInfoCombined,
+		};
+		using MemoryStream headerMeasure = new();
+		header.Write(headerMeasure);
+		long dataOffset = (headerMeasure.Length + 15) & ~15L;
+		header.Size = dataOffset + metadata.Length + payload.Length;
+
+		using SmartStream input = SmartStream.CreateTemp();
+		header.Write(input);
+		while (input.Position < dataOffset)
+		{
+			input.WriteByte(0);
+		}
+		input.Write(metadata);
+		input.Write(payload);
+		input.Position = 0;
+
+		using FileStreamBundleFile bundle = new();
+		bundle.Read(input);
+		ResourceFile resource = bundle.ResourceFiles.Single();
+		await Assert.That(input.RefCount).IsEqualTo(2);
+		await Assert.That(resource.ToByteArray().SequenceEqual(payload)).IsTrue();
+
+		resource.Dispose();
+		await Assert.That(input.RefCount).IsEqualTo(1);
+	}
+
+	[Test]
 	public async Task CompressTypeWorks()
 	{
 		FileStreamBundleHeader header = new();
@@ -113,6 +256,121 @@ public class FileStreamTests
 		using EndianWriter writer = new(output, EndianType.BigEndian);
 		block.Write(writer, version);
 		await Assert.That(output.ToArray().SequenceEqual(record)).IsTrue();
+	}
+
+	[Test]
+	public async Task RejectsStorageBlockRangeThatOverflowsOffset()
+	{
+		using MemoryStream stream = new();
+		using (EndianWriter writer = new(stream, EndianType.BigEndian))
+		{
+			new Hash128().Write(writer);
+			writer.Write(1);
+			writer.Write(1u);
+			writer.Write(1u);
+			writer.Write((ushort)0);
+			writer.Write(long.MaxValue);
+		}
+		stream.Position = 0;
+		using EndianReader reader = new(stream, EndianType.BigEndian);
+		await Assert.ThrowsAsync<InvalidDataException>(() => Task.Run(() => BlocksInfo.Read(reader, BundleVersion.BF_StorageBlockOffsets)));
+	}
+
+	[Test]
+	public async Task RejectsStorageBlockCountThatUsesBytesBeyondDeclaredMetadata()
+	{
+		using MemoryStream stream = new();
+		using (EndianWriter writer = new(stream, EndianType.BigEndian))
+		{
+			new Hash128().Write(writer);
+			writer.Write(2);
+			for (int i = 0; i < 2; i++)
+			{
+				writer.Write(1u);
+				writer.Write(1u);
+				writer.Write((ushort)0);
+				writer.Write((long)(i * 2));
+			}
+		}
+		stream.Position = 0;
+		using EndianReader reader = new(stream, EndianType.BigEndian);
+		long metadataEnd = sizeof(long) * 2 + sizeof(int) + StorageBlock.GetSerializedSize(BundleVersion.BF_StorageBlockOffsets);
+		await Assert.ThrowsAsync<InvalidDataException>(() => Task.Run(() => BlocksInfo.Read(reader, BundleVersion.BF_StorageBlockOffsets, metadataEnd)));
+	}
+
+	[Test]
+	public async Task RejectsDirectoryNodeCountThatUsesBytesBeyondDeclaredMetadata()
+	{
+		using MemoryStream stream = new();
+		using (EndianWriter writer = new(stream, EndianType.BigEndian))
+		{
+			writer.Write(2);
+			for (int i = 0; i < 2; i++)
+			{
+				writer.WriteStringZeroTerm("");
+				writer.Write(0);
+				writer.Write(0);
+			}
+		}
+		stream.Position = 0;
+		using EndianReader reader = new(stream, EndianType.BigEndian);
+		long metadataEnd = sizeof(int) + 9;
+		await Assert.ThrowsAsync<InvalidDataException>(() => Task.Run(() => AssetRipper.IO.Files.BundleFiles.DirectoryInfo<AssetRipper.IO.Files.BundleFiles.RawWeb.RawWebNode>.Read(reader, 9, metadataEnd)));
+	}
+
+	[Test]
+	public async Task RejectsFileStreamNodePathThatIsNotTerminatedWithinMetadata()
+	{
+		using MemoryStream stream = new();
+		using (EndianWriter writer = new(stream, EndianType.BigEndian))
+		{
+			writer.Write(1);
+			writer.Write(0L);
+			writer.Write(1L);
+			writer.Write(0);
+			writer.Write(new byte[] { (byte)'x', (byte)'y', (byte)'z', 0 });
+		}
+		stream.Position = 0;
+		using EndianReader reader = new(stream, EndianType.BigEndian);
+		long metadataEnd = sizeof(int) + 2 * sizeof(long) + sizeof(int) + 3;
+
+		await Assert.ThrowsAsync<InvalidDataException>(() => Task.Run(() => AssetRipper.IO.Files.BundleFiles.DirectoryInfo<FileStreamNode>.Read(
+			reader,
+			FileStreamNode.MinimumSerializedSize,
+			metadataEnd,
+			FileStreamNode.Read)));
+		await Assert.That(stream.Position <= metadataEnd).IsTrue();
+	}
+
+	[Test]
+	public async Task RejectsImpossibleLz4MetadataDeclarationBeforeAllocatingOutput()
+	{
+		FileStreamBundleHeader header = new()
+		{
+			Version = BundleVersion.BF_350_4x,
+			UnityWebBundleVersion = "5.0.0",
+			UnityWebMinimumRevision = "5.0.0",
+			CompressedBlocksInfoSize = 1,
+			UncompressedBlocksInfoSize = int.MaxValue,
+			CompressionType = CompressionType.Lz4,
+		};
+		using MemoryStream headerStream = new();
+		header.Write(headerStream);
+		header.Size = headerStream.Length + 1;
+		using MemoryStream bundleStream = new();
+		header.Write(bundleStream);
+		bundleStream.WriteByte(0);
+		using SmartStream stream = SmartStream.CreateMemory(bundleStream.ToArray());
+		using FileStreamBundleFile bundle = new();
+
+		await Assert.ThrowsAsync<InvalidDataException>(() => Task.Run(() => bundle.Read(stream)));
+	}
+
+	[Test]
+	public async Task RejectsBlocksInfoPositionBeforeEmbeddedBundleStart()
+	{
+		await Assert.ThrowsAsync<InvalidDataException>(() => Task.Run(
+			() => FileStreamBundleFile.GetBlocksInfoPosition(basePosition: 100, bundleSize: 50, compressedSize: 60, streamLength: 200)));
 	}
 
 	[Test]

@@ -16,19 +16,25 @@ namespace AssetRipper.Export.UnityProjects;
 
 public class YamlWalker : AssetWalker
 {
-	private readonly record struct YamlContext(YamlMappingNode? MappingNode, YamlSequenceNode? SequenceNode, string? FieldName)
+	private readonly record struct YamlContext(YamlMappingNode? MappingNode, YamlSequenceNode? SequenceNode, string? FieldName, YamlScalarNode? FieldKey)
 	{
-		public YamlContext(YamlMappingNode mappingNode) : this(mappingNode, null, null)
+		public YamlContext(YamlMappingNode mappingNode) : this(mappingNode, null, null, null)
 		{
 		}
 
-		public YamlContext(YamlMappingNode mappingNode, string fieldName) : this(mappingNode, null, fieldName)
+		public YamlContext(YamlMappingNode mappingNode, string fieldName) : this(mappingNode, null, fieldName, null)
 		{
 		}
 
-		public YamlContext(YamlSequenceNode sequenceNode) : this(null, sequenceNode, null)
+		public YamlContext(YamlMappingNode mappingNode, YamlScalarNode fieldKey) : this(mappingNode, null, null, fieldKey)
 		{
 		}
+
+		public YamlContext(YamlSequenceNode sequenceNode) : this(null, sequenceNode, null, null)
+		{
+		}
+
+		public bool HasField => FieldName is not null || FieldKey is not null;
 	}
 
 	/// <summary>
@@ -56,7 +62,7 @@ public class YamlWalker : AssetWalker
 	public bool UseHyphensInDictionaries { get; set; } = true;
 	private YamlMappingNode? CurrentMappingNode => ContextStack.Peek().MappingNode;
 	private YamlSequenceNode? CurrentSequenceNode => ContextStack.Peek().SequenceNode;
-	private string? CurrentFieldName => ContextStack.Peek().FieldName;
+	private bool HasCurrentField => ContextStack.Peek().HasField;
 
 	public YamlWalker WithUnityVersion(UnityVersion version)
 	{
@@ -74,7 +80,7 @@ public class YamlWalker : AssetWalker
 		root.Tag = asset.ClassID.ToString();
 		root.Anchor = exportID.ToString();
 
-		ContextStack.Push(new(root, null, asset.ClassName));
+		ContextStack.Push(new(root, asset.ClassName));
 		asset.WalkEditor(this);
 
 		if (asset.IsStripped())
@@ -120,7 +126,7 @@ public class YamlWalker : AssetWalker
 			Debug.Assert(result);
 			Debug.Assert(CurrentMappingNode is { Children.Count: 0 });
 			Debug.Assert(CurrentSequenceNode is null);
-			Debug.Assert(CurrentFieldName is null);
+			Debug.Assert(!HasCurrentField);
 			CurrentMappingNode.AddSerializedVersion(asset.SerializedVersion);
 			return result;
 		}
@@ -139,7 +145,7 @@ public class YamlWalker : AssetWalker
 	{
 		Debug.Assert(CurrentMappingNode is not null);
 		Debug.Assert(CurrentSequenceNode is null);
-		Debug.Assert(CurrentFieldName is null);
+		Debug.Assert(!HasCurrentField);
 		if (ExportingAssetImporter && (FieldsToSkipInImporters.Contains(name) || asset.IgnoreFieldInMetaFiles(name)))
 		{
 			return false;
@@ -152,7 +158,7 @@ public class YamlWalker : AssetWalker
 	{
 		Debug.Assert(CurrentMappingNode is not null);
 		Debug.Assert(CurrentSequenceNode is null);
-		Debug.Assert(CurrentFieldName is null);
+		Debug.Assert(!HasCurrentField);
 		if (name is "m_Structure" && asset is IMonoBehaviour)
 		{
 			YamlMappingNode structureNode = PopStructureNode(CurrentMappingNode.Children);
@@ -215,11 +221,11 @@ public class YamlWalker : AssetWalker
 		Debug.Assert(CurrentSequenceNode is null);
 		if (IsValidDictionaryKey<TKey>())
 		{
-			Debug.Assert(CurrentFieldName is not null);
+			Debug.Assert(HasCurrentField);
 		}
 		else
 		{
-			Debug.Assert(CurrentFieldName is null);
+			Debug.Assert(!HasCurrentField);
 			ContextStack.Push(new(CurrentMappingNode, Second));
 		}
 	}
@@ -259,13 +265,13 @@ public class YamlWalker : AssetWalker
 		{
 			Debug.Assert(CurrentMappingNode is not null);
 			Debug.Assert(CurrentSequenceNode is null);
-			Debug.Assert(CurrentFieldName is null);
+			Debug.Assert(!HasCurrentField);
 		}
 		else if (!UseHyphensInDictionaries)
 		{
 			Debug.Assert(CurrentMappingNode is not null);
 			Debug.Assert(CurrentSequenceNode is null);
-			Debug.Assert(CurrentFieldName is null);
+			Debug.Assert(!HasCurrentField);
 			YamlMappingNode node = new();
 			CurrentMappingNode.Add(Data, node);
 			ContextStack.Push(new(node));
@@ -275,7 +281,7 @@ public class YamlWalker : AssetWalker
 		{
 			Debug.Assert(CurrentMappingNode is null);
 			Debug.Assert(CurrentSequenceNode is not null);
-			Debug.Assert(CurrentFieldName is null);
+			Debug.Assert(!HasCurrentField);
 			YamlMappingNode node = new();
 			CurrentSequenceNode.Add(node);
 			ContextStack.Push(new(node));
@@ -293,7 +299,7 @@ public class YamlWalker : AssetWalker
 		{
 			Debug.Assert(CurrentMappingNode is not null);
 			Debug.Assert(CurrentSequenceNode is null);
-			Debug.Assert(CurrentFieldName is null);
+			Debug.Assert(!HasCurrentField);
 			ContextStack.Push(new(CurrentMappingNode, Second));
 		}
 	}
@@ -307,7 +313,7 @@ public class YamlWalker : AssetWalker
 		{
 			Debug.Assert(CurrentMappingNode is not null);
 			Debug.Assert(CurrentSequenceNode is null);
-			Debug.Assert(CurrentFieldName is null);
+			Debug.Assert(!HasCurrentField);
 			ContextStack.Pop();
 		}
 	}
@@ -318,23 +324,20 @@ public class YamlWalker : AssetWalker
 		{
 			Debug.Assert(CurrentSequenceNode is null);
 
-			if (CurrentFieldName is not null)
+			if (HasCurrentField)
 			{
-				CurrentMappingNode.Add(CurrentFieldName, ToNode(value));
-
-				//Pop the context off the stack
-				ContextStack.Pop();
+				AddNode(ToNode(value));
 			}
 			else
 			{
 				Debug.Assert(IsValidDictionaryKey<T>());
-				ContextStack.Push(new(CurrentMappingNode, value?.ToString() ?? ""));
+				ContextStack.Push(new(CurrentMappingNode, (YamlScalarNode)ToNode(value)));
 			}
 		}
 		else
 		{
 			Debug.Assert(CurrentSequenceNode is not null);
-			Debug.Assert(CurrentFieldName is null);
+			Debug.Assert(!HasCurrentField);
 
 			//Add to sequence
 			CurrentSequenceNode.Add(ToNode(value));
@@ -483,7 +486,7 @@ public class YamlWalker : AssetWalker
 		YamlContext context = ContextStack.Pop();
 		Debug.Assert(context.MappingNode is not null);
 		Debug.Assert(context.SequenceNode is null);
-		Debug.Assert(context.FieldName is null);
+		Debug.Assert(!context.HasField);
 
 		AddNode(context.MappingNode);
 	}
@@ -499,7 +502,7 @@ public class YamlWalker : AssetWalker
 		YamlContext context = ContextStack.Pop();
 		Debug.Assert(context.MappingNode is null);
 		Debug.Assert(context.SequenceNode is not null);
-		Debug.Assert(context.FieldName is null);
+		Debug.Assert(!context.HasField);
 
 		AddNode(context.SequenceNode);
 	}
@@ -509,14 +512,22 @@ public class YamlWalker : AssetWalker
 		if (CurrentMappingNode is not null)
 		{
 			Debug.Assert(CurrentSequenceNode is null);
-			Debug.Assert(CurrentFieldName is not null);
-			CurrentMappingNode.Add(CurrentFieldName, node);
+			Debug.Assert(HasCurrentField);
+			YamlContext context = ContextStack.Peek();
+			if (context.FieldKey is not null)
+			{
+				CurrentMappingNode.Add(context.FieldKey, node);
+			}
+			else
+			{
+				CurrentMappingNode.Add(context.FieldName!, node);
+			}
 			ContextStack.Pop();
 		}
 		else
 		{
 			Debug.Assert(CurrentSequenceNode is not null);
-			Debug.Assert(CurrentFieldName is null);
+			Debug.Assert(!HasCurrentField);
 			CurrentSequenceNode.Add(node);
 		}
 	}

@@ -48,7 +48,22 @@ public sealed class ResourceFile : FileBase
 
 	public override void Write(Stream stream)
 	{
-		Stream.CopyTo(stream);
+		ArgumentNullException.ThrowIfNull(stream);
+		if (!Stream.CanSeek)
+		{
+			throw new NotSupportedException("Resource streams must support seeking to write their complete contents.");
+		}
+
+		long originalPosition = Stream.Position;
+		try
+		{
+			Stream.Position = 0;
+			Stream.CopyTo(stream);
+		}
+		finally
+		{
+			Stream.Position = originalPosition;
+		}
 	}
 
 	public override byte[] ToByteArray()

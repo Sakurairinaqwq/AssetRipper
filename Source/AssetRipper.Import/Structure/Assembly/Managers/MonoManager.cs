@@ -59,20 +59,48 @@ public sealed class MonoManager : BaseManager
 
 		AssemblyDefinition? TryLoad(string assemblyName, string assemblyPath, FileSystem fileSystem)
 		{
-			bool? isDotNetModule = IsDotNetModule(assemblyPath, fileSystem);
-			if (isDotNetModule is null)
+			Stream stream = fileSystem.File.OpenRead(assemblyPath);
+			bool isDotNetModule;
+			try
 			{
+				PEFile peFile = PEFile.FromStream(stream);
+				isDotNetModule = peFile.OptionalHeader.GetDataDirectory(DataDirectoryIndex.ClrDirectory).IsPresentInPE;
+			}
+			catch (BadImageFormatException)
+			{
+				stream.Dispose();
 				Logger.Info(LogCategory.Import, $"Skipping non-PE file: {assemblyName}");
 				return null;
 			}
-			else if (isDotNetModule is false)
+			catch
 			{
+				stream.Dispose();
+				throw;
+			}
+
+			if (!isDotNetModule)
+			{
+				stream.Dispose();
 				Logger.Info(LogCategory.Import, $"Skipping native assembly: {assemblyName}");
 				return null;
 			}
 			else
 			{
-				return Load(assemblyPath, fileSystem);
+				try
+				{
+					stream.Position = 0;
+					return Read(stream, assemblyPath);
+				}
+				catch (BadImageFormatException badImageFormatException)
+				{
+					stream.Dispose();
+					throw new BadImageFormatException($"Could not read {assemblyPath}", badImageFormatException);
+				}
+				catch
+				{
+					stream.Dispose();
+					throw;
+				}
 			}
 		}
 
@@ -93,20 +121,6 @@ public sealed class MonoManager : BaseManager
 				}
 			}
 			return false;
-		}
-	}
-
-	private static bool? IsDotNetModule(string path, FileSystem fileSystem)
-	{
-		try
-		{
-			using Stream stream = fileSystem.File.OpenRead(path);
-			PEFile peFile = PEFile.FromStream(stream);
-			return peFile.OptionalHeader.GetDataDirectory(DataDirectoryIndex.ClrDirectory).IsPresentInPE;
-		}
-		catch (BadImageFormatException)
-		{
-			return null;
 		}
 	}
 

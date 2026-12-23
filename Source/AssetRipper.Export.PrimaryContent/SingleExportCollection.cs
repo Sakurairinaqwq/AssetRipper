@@ -12,13 +12,40 @@ public class SingleExportCollection<T> : ExportCollectionBase where T : IUnityOb
 
 	public override bool Export(string projectDirectory, FileSystem fileSystem)
 	{
-		string subPath = fileSystem.Path.Join(projectDirectory, FileSystem.FixInvalidPathCharacters(Asset.GetBestDirectory()));
+		string projectRoot = fileSystem.Path.GetFullPath(projectDirectory);
+		string subPath = fileSystem.Path.GetFullPath(fileSystem.Path.Join(projectRoot, FileSystem.FixInvalidPathCharacters(Asset.GetBestDirectory())));
+		if (!IsPathWithinDirectory(fileSystem, projectRoot, subPath))
+		{
+			string safeClassName = FileSystem.FixInvalidFileNameCharacters(Asset.ClassName)
+				.Replace('/', '_')
+				.Replace('\\', '_');
+			subPath = fileSystem.Path.GetFullPath(fileSystem.Path.Join(projectRoot, "Assets", safeClassName));
+		}
+		if (!IsPathWithinDirectory(fileSystem, projectRoot, subPath)
+			|| fileSystem.Directory.HasReparsePointInPath(projectRoot, subPath))
+		{
+			return false;
+		}
 		string fileName = GetUniqueFileName(Asset, subPath, fileSystem);
 
-		fileSystem.Directory.Create(subPath);
-
 		string filePath = fileSystem.Path.Join(subPath, fileName);
-		return ExportInner(filePath, projectDirectory, fileSystem);
+		if (fileSystem.Directory.HasReparsePointInPath(projectRoot, filePath)
+			|| fileSystem.Directory.HasReparsePointInPath(projectRoot, $"{filePath}.meta"))
+		{
+			return false;
+		}
+
+		fileSystem.Directory.Create(subPath);
+		return ExportInner(filePath, projectRoot, fileSystem);
+	}
+
+	private static bool IsPathWithinDirectory(FileSystem fileSystem, string directory, string path)
+	{
+		string relativePath = fileSystem.Path.GetRelativePath(directory, path);
+		return !fileSystem.Path.IsPathRooted(relativePath)
+			&& relativePath != ".."
+			&& !relativePath.StartsWith("../", StringComparison.Ordinal)
+			&& !relativePath.StartsWith("..\\", StringComparison.Ordinal);
 	}
 
 	public override bool Contains(IUnityObjectBase asset)

@@ -203,7 +203,13 @@ public readonly partial struct FieldSerializer
 			(FieldDefinition fieldDefinition, TypeSignature fieldType) = pair;
 			if (WillUnitySerialize(fieldDefinition, fieldType))
 			{
-				if (fieldDefinition.HasSerializeReferenceAttribute() && !IsUnityObjectReference(fieldType))
+				if (fieldDefinition.HasSerializeReferenceAttribute() && HasNestedManagedReferenceCollection(fieldType))
+				{
+					// SerializeReference applies to elements of the outer collection. A nested collection is not a managed-reference object.
+					continue;
+				}
+
+				if (fieldDefinition.HasSerializeReferenceAttribute() && IsManagedReferenceField(fieldType))
 				{
 					//The object itself is stored in the managed reference registry, so the field only holds its identifier.
 					SerializableType managedReferenceType = HasStableReferenceIds
@@ -275,7 +281,7 @@ public readonly partial struct FieldSerializer
 		return true;
 	}
 
-	private bool IsUnityObjectReference(TypeSignature fieldType)
+	private bool IsManagedReferenceField(TypeSignature fieldType)
 	{
 		if (fieldType is CustomModifierTypeSignature customModifierType)
 		{
@@ -291,7 +297,36 @@ public readonly partial struct FieldSerializer
 			}
 		}
 
-		return EngineTypePredicates.IsUnityEngineObject(fieldType, runtimeContext);
+		// Unity serializes strings inline, even when the field has [SerializeReference].
+		if (fieldType is CorLibTypeSignature { ElementType: AsmResolver.PE.DotNet.Metadata.Tables.ElementType.String })
+		{
+			return false;
+		}
+
+		return !fieldType.IsValueType && !EngineTypePredicates.IsUnityEngineObject(fieldType, runtimeContext);
+	}
+
+	private bool HasNestedManagedReferenceCollection(TypeSignature fieldType)
+	{
+		if (fieldType is CustomModifierTypeSignature customModifierType)
+		{
+			fieldType = customModifierType.BaseType;
+		}
+
+		if (fieldType is not SzArrayTypeSignature && !AsmUtils.IsGenericList(fieldType, runtimeContext))
+		{
+			return false;
+		}
+
+		fieldType = AsmUtils.ElementTypeOfCollection(fieldType, runtimeContext);
+		if (fieldType is CustomModifierTypeSignature customModifierElementType)
+		{
+			fieldType = customModifierElementType.BaseType;
+		}
+
+		return fieldType is ArrayTypeSignature or SzArrayTypeSignature
+			|| AsmUtils.IsGenericList(fieldType, runtimeContext)
+			|| AsmUtils.IsGenericDictionary(fieldType, runtimeContext);
 	}
 
 	/// <summary>

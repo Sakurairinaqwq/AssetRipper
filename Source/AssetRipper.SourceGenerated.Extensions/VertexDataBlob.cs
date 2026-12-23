@@ -536,14 +536,13 @@ public readonly record struct VertexDataBlob(
 			MeshHelper.VertexFormat vertexFormat = MeshHelper.ToVertexFormat(channel.Format, Version);
 			int componentByteSize = MeshHelper.GetFormatSize(vertexFormat);
 			byte[] componentBytes = new byte[vertexCount * dimension * componentByteSize];
+			int componentStride = dimension * componentByteSize;
+			int streamStride = (int)m_Stream.GetStride();
+			int firstVertexOffset = (int)m_Stream.Offset + channel.Offset;
 			for (int v = 0; v < vertexCount; v++)
 			{
-				int vertexOffset = (int)m_Stream.Offset + channel.Offset + (int)m_Stream.GetStride() * v;
-				for (int d = 0; d < dimension; d++)
-				{
-					int componentOffset = vertexOffset + componentByteSize * d;
-					Buffer.BlockCopy(data, componentOffset, componentBytes, componentByteSize * (v * dimension + d), componentByteSize);
-				}
+				int vertexOffset = firstVertexOffset + streamStride * v;
+				Buffer.BlockCopy(data, vertexOffset, componentBytes, componentStride * v, componentStride);
 			}
 
 			if (EndianType == EndianType.BigEndian && componentByteSize > 1) //swap bytes

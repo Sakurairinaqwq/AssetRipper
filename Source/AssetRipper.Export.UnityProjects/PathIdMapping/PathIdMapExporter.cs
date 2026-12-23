@@ -1,6 +1,7 @@
 ﻿using AssetRipper.Assets;
 using AssetRipper.Assets.Collections;
 using AssetRipper.Export.Configuration;
+using AssetRipper.Export.UnityProjects.Project;
 using AssetRipper.Processing;
 using AssetRipper.SourceGenerated.Classes.ClassID_27;
 using AssetRipper.SourceGenerated.Classes.ClassID_43;
@@ -37,8 +38,13 @@ public sealed class PathIdMapExporter : IPostExporter
 		}
 
 		string outputDirectory = settings.AuxiliaryFilesPath;
+		string outputPath = fileSystem.Path.Join(outputDirectory, "path_id_map.json");
+		if (!PostExporterPathGuard.IsSafeOutputPath(fileSystem, settings, outputPath, "the path ID map"))
+		{
+			return;
+		}
 		fileSystem.Directory.Create(outputDirectory);
-		using Stream stream = fileSystem.File.Create(fileSystem.Path.Join(outputDirectory, "path_id_map.json"));
+		using Stream stream = fileSystem.File.Create(outputPath);
 		JsonSerializer.Serialize(stream, gameInfo, SerializedGameInfoSerializerContext.Default.SerializedGameInfo);
 		stream.Flush();
 	}

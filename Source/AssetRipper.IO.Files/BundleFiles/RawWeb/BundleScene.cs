@@ -8,6 +8,8 @@ namespace AssetRipper.IO.Files.BundleFiles.RawWeb;
 /// </summary>
 public sealed record class BundleScene : IEndianReadable<BundleScene>, IEndianWritable
 {
+	internal const int SerializedSize = 2 * sizeof(uint);
+
 	public static BundleScene Read(EndianReader reader)
 	{
 		return new()

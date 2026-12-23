@@ -34,7 +34,9 @@ public sealed class UnknownExportCollection : ExportCollection
 
 	public override bool Export(IExportContainer container, string projectDirectory, FileSystem fileSystem)
 	{
-		string resourcePath = fileSystem.Path.Join(projectDirectory, "AssetRipper", "UnknownAssets", Asset.ClassName, $"{Asset.Name}.unknown");
+		string assetDirectory = FileSystem.FixInvalidFileNameCharacters(Asset.ClassName);
+		string assetName = FileSystem.FixInvalidFileNameCharacters(Asset.Name);
+		string resourcePath = fileSystem.Path.Join(projectDirectory, "AssetRipper", "UnknownAssets", assetDirectory, $"{assetName}.unknown");
 		string subPath = fileSystem.Path.GetDirectoryName(resourcePath)!;
 		fileSystem.Directory.Create(subPath);
 		string resFileName = fileSystem.Path.GetFileName(resourcePath);

@@ -56,9 +56,10 @@ public static class SpecialFileNames
 	public static string FixResourcePath(string resourcePath)
 	{
 		const string archivePrefix = "archive:/";
-		if (resourcePath.StartsWith(archivePrefix, StringComparison.Ordinal))
+		if (resourcePath.StartsWith(archivePrefix, StringComparison.OrdinalIgnoreCase))
 		{
-			return Path.GetFileName(resourcePath);
+			int separatorIndex = resourcePath.LastIndexOfAny(['/', '\\']);
+			return resourcePath[(separatorIndex + 1)..];
 		}
 		else
 		{

@@ -1,5 +1,6 @@
 ﻿using AssetRipper.SourceGenerated.Classes.ClassID_28;
 using AssetRipper.SourceGenerated.Enums;
+using AssetRipper.SourceGenerated.Subclasses.StreamingInfo;
 using BuildTarget = AssetRipper.IO.Files.BuildTarget;
 
 namespace AssetRipper.SourceGenerated.Extensions;
@@ -81,7 +82,7 @@ public static class Texture2DExtensions
 			byte[] data = texture.ImageData_C28;
 
 			bool swapBytes = IsSwapBytes(texture.Collection.Platform, texture.Format_C28E);
-			bool switchSwizzled = texture is { PlatformBlob_C28.Length: >= 12, Collection.Platform: BuildTarget.Switch };
+			bool switchSwizzled = IsSwitchSwizzled(texture);
 
 			if (data.Length != 0)
 			{
@@ -93,7 +94,7 @@ public static class Texture2DExtensions
 			}
 			else if (texture.StreamData_C28 is not null && texture.StreamData_C28.IsSet())
 			{
-				data = texture.StreamData_C28.GetContent(texture.Collection);
+				data = texture.StreamData_C28.GetContent(texture.Collection) ?? [];
 			}
 
 			if (swapBytes)
@@ -112,6 +113,56 @@ public static class Texture2DExtensions
 			return data;
 		}
 
+		/// <summary>
+		/// Copies raw image data to a destination, streaming large resource-backed textures when no platform transform is needed.
+		/// </summary>
+		public bool TryCopyImageDataTo(Stream destination)
+		{
+			ArgumentNullException.ThrowIfNull(destination);
+
+			bool swapBytes = IsSwapBytes(texture.Collection.Platform, texture.Format_C28E);
+			bool switchSwizzled = IsSwitchSwizzled(texture);
+			IStreamingInfo? streamedResource = texture.StreamData_C28;
+			if (texture.ImageData_C28.Length == 0 && streamedResource is not null && streamedResource.IsSet())
+			{
+				if (!streamedResource.CheckIntegrity(texture.Collection))
+				{
+					return false;
+				}
+
+				if (!swapBytes && !switchSwizzled)
+				{
+					return streamedResource.TryCopyContentTo(texture.Collection, destination);
+				}
+
+				if (streamedResource.Size > (ulong)System.Array.MaxLength || (swapBytes && (streamedResource.Size & 1) != 0))
+				{
+					return false;
+				}
+			}
+			else if (swapBytes && (texture.ImageData_C28.Length & 1) != 0)
+			{
+				return false;
+			}
+
+			byte[] data;
+			try
+			{
+				data = texture.GetImageData();
+			}
+			catch (Exception exception) when (exception is InvalidDataException or OverflowException or ArgumentOutOfRangeException)
+			{
+				return false;
+			}
+			if (texture.ImageData_C28.Length == 0 && streamedResource is { } resource && resource.IsSet() && resource.Size != 0 && data.Length == 0)
+			{
+				return false;
+			}
+
+			destination.Write(data);
+			return true;
+		}
+
 		public int ImageDataLength
 		{
 			get
@@ -122,7 +173,7 @@ public static class Texture2DExtensions
 				}
 				else if (texture.StreamData_C28 is not null && texture.StreamData_C28.IsSet())
 				{
-					return (int)texture.StreamData_C28.Size;
+					return texture.StreamData_C28.Size > (ulong)System.Array.MaxLength ? System.Array.MaxLength : (int)texture.StreamData_C28.Size;
 				}
 				else
 				{
@@ -150,4 +201,6 @@ public static class Texture2DExtensions
 		}
 		return false;
 	}
+
+	private static bool IsSwitchSwizzled(ITexture2D texture) => texture is { PlatformBlob_C28.Length: >= 12, Collection.Platform: BuildTarget.Switch };
 }

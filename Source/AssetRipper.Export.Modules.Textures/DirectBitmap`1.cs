@@ -72,7 +72,23 @@ public sealed class DirectBitmap<TColor, TChannel> : DirectBitmap
 	{
 		if (Width != Height)
 		{
-			throw new InvalidOperationException("Only square images can be transposed.");
+			byte[] transposedData = new byte[ByteSize];
+			Span<TColor> transposedPixels = MemoryMarshal.Cast<byte, TColor>(transposedData);
+			int transposedLayerSize = Width * Height;
+			for (int layer = 0; layer < Depth; layer++)
+			{
+				int offset = layer * transposedLayerSize;
+				for (int y = 0; y < Height; y++)
+				{
+					for (int x = 0; x < Width; x++)
+					{
+						transposedPixels[offset + x * Height + y] = Pixels[offset + y * Width + x];
+					}
+				}
+			}
+			Data = transposedData;
+			(Width, Height) = (Height, Width);
+			return;
 		}
 		int layerSize = Width * Height;
 		Span<TColor> pixels = Pixels;

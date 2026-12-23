@@ -203,6 +203,16 @@ public class VirtualFileSystemTests
 	}
 
 	[Test]
+	public async Task OpenReadStartsAtTheBeginningAfterWriting()
+	{
+		VirtualFileSystem fs = new();
+		fs.File.WriteAllBytes("/test", [1, 2, 3]);
+
+		using Stream stream = fs.File.OpenRead("/test");
+		await Assert.That(stream.ReadByte()).IsEqualTo(1);
+	}
+
+	[Test]
 	public async Task EnumerateFilesTopLevelDoesNotFindDeepResults()
 	{
 		VirtualFileSystem fs = new();
@@ -222,5 +232,18 @@ public class VirtualFileSystemTests
 		fs.File.Create("/test");
 		IEnumerable<string> files = fs.Directory.EnumerateFiles("/", "*", SearchOption.AllDirectories);
 		await Assert.That(files.SequenceEqual(["/test", "/dir/deep"])).IsTrue();
+	}
+
+	[Test]
+	public async Task RepeatedRecursiveEnumerationReusesCachedPaths()
+	{
+		VirtualFileSystem fs = new();
+		fs.Directory.Create("/Assets/Nested");
+		fs.File.WriteAllText("/Assets/Nested/scene.unity", "scene");
+
+		string first = fs.Directory.EnumerateFiles("/", "*", SearchOption.AllDirectories).Single();
+		string second = fs.Directory.EnumerateFiles("/", "*", SearchOption.AllDirectories).Single();
+
+		await Assert.That(ReferenceEquals(first, second)).IsTrue();
 	}
 }

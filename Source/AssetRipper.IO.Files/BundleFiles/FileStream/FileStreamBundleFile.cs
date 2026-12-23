@@ -1,14 +1,16 @@
-using AssetRipper.IO.Endian;
+﻿using AssetRipper.IO.Endian;
 using AssetRipper.IO.Files.Exceptions;
 using AssetRipper.IO.Files.Extensions;
 using AssetRipper.IO.Files.ResourceFiles;
 using AssetRipper.IO.Files.Streams.Smart;
 using K4os.Compression.LZ4;
+using System.Buffers;
 
 namespace AssetRipper.IO.Files.BundleFiles.FileStream;
 
 public sealed class FileStreamBundleFile : FileContainer
 {
+	private const int MaximumInMemoryMetadataSize = 50 * 1024 * 1024;
 	public FileStreamBundleHeader Header { get; } = new();
 	public BlocksInfo BlocksInfo { get; private set; } = new();
 	public DirectoryInfo<FileStreamNode> DirectoryInfo { get; set; } = new();
@@ -19,7 +21,7 @@ public sealed class FileStreamBundleFile : FileContainer
 
 	public FileStreamBundleFile(string filePath, FileSystem fileSystem)
 	{
-		SmartStream stream = SmartStream.OpenRead(filePath, fileSystem);
+		using SmartStream stream = SmartStream.OpenRead(filePath, fileSystem);
 		Read(stream);
 	}
 
@@ -43,18 +45,31 @@ public sealed class FileStreamBundleFile : FileContainer
 
 	private void ReadFileStreamMetadata(Stream stream, long basePosition)
 	{
+		if (Header.CompressedBlocksInfoSize < 0 || Header.UncompressedBlocksInfoSize < 0)
+		{
+			throw new InvalidDataException("Bundle metadata sizes cannot be negative.");
+		}
+
 		if (Header.Version >= BundleVersion.BF_LargeFilesSupport)
 		{
 			stream.Align(16);
 		}
 		if (Header.Flags.GetBlocksInfoAtTheEnd())
 		{
-			stream.Position = basePosition + (Header.Size - Header.CompressedBlocksInfoSize);
+			stream.Position = GetBlocksInfoPosition(basePosition, Header.Size, Header.CompressedBlocksInfoSize, stream.Length);
+		}
+		if (stream.Position < 0 || stream.Position > stream.Length
+			|| Header.CompressedBlocksInfoSize > stream.Length - stream.Position)
+		{
+			throw new InvalidDataException("Compressed bundle metadata exceeds the available stream.");
 		}
 
-		DecompressionFailedException.ThrowIfUncompressedSizeIsNegative(NameFixed, Header.UncompressedBlocksInfoSize);
-
 		CompressionType metaCompression = Header.Flags.GetCompression();
+		if (metaCompression == CompressionType.None
+			&& Header.CompressedBlocksInfoSize != Header.UncompressedBlocksInfoSize)
+		{
+			throw new InvalidDataException("Uncompressed bundle metadata has mismatched compressed and uncompressed sizes.");
+		}
 		switch (metaCompression)
 		{
 			case CompressionType.None:
@@ -65,7 +80,9 @@ public sealed class FileStreamBundleFile : FileContainer
 
 			case CompressionType.Lzma:
 				{
-					using MemoryStream uncompressedStream = new MemoryStream(new byte[Header.UncompressedBlocksInfoSize]);
+					using SmartStream uncompressedStream = Header.UncompressedBlocksInfoSize <= MaximumInMemoryMetadataSize
+						? SmartStream.CreateMemory()
+						: SmartStream.CreateTemp();
 					LzmaCompression.DecompressLzmaStream(stream, Header.CompressedBlocksInfoSize, uncompressedStream, Header.UncompressedBlocksInfoSize);
 
 					uncompressedStream.Position = 0;
@@ -76,24 +93,79 @@ public sealed class FileStreamBundleFile : FileContainer
 			case CompressionType.Lz4:
 			case CompressionType.Lz4HC:
 				{
-					int uncompressedSize = Header.UncompressedBlocksInfoSize;
-					byte[] uncompressedBytes = new byte[uncompressedSize];
-					byte[] compressedBytes = new BinaryReader(stream).ReadBytes(Header.CompressedBlocksInfoSize);
-					int bytesWritten = LZ4Codec.Decode(compressedBytes, uncompressedBytes);
-					if (bytesWritten < 0)
+					if (Header.UncompressedBlocksInfoSize <= MaximumInMemoryMetadataSize
+						&& Header.CompressedBlocksInfoSize <= MaximumInMemoryMetadataSize)
 					{
-						DecompressionFailedException.ThrowNoBytesWritten(NameFixed, metaCompression);
+						byte[] uncompressedBytes = ArrayPool<byte>.Shared.Rent(Header.UncompressedBlocksInfoSize);
+						try
+						{
+							Lz4Compression.DecompressBlock(stream, Header.CompressedBlocksInfoSize, uncompressedBytes.AsSpan(0, Header.UncompressedBlocksInfoSize));
+							using MemoryStream metadataStream = new(uncompressedBytes, 0, Header.UncompressedBlocksInfoSize, writable: false);
+							ReadMetadata(metadataStream, Header.UncompressedBlocksInfoSize);
+						}
+						catch (Exception exception) when (exception is InvalidDataException or EndOfStreamException)
+						{
+							throw new InvalidDataException("The LZ4 bundle metadata is invalid.", exception);
+						}
+						finally
+						{
+							ArrayPool<byte>.Shared.Return(uncompressedBytes);
+						}
+						break;
 					}
-					else if (bytesWritten != uncompressedSize)
+
+					using SmartStream fallbackStream = Header.UncompressedBlocksInfoSize <= MaximumInMemoryMetadataSize
+						? SmartStream.CreateMemory()
+						: SmartStream.CreateTemp();
+					try
 					{
-						DecompressionFailedException.ThrowIncorrectNumberBytesWritten(NameFixed, metaCompression, uncompressedSize, bytesWritten);
+						Lz4Compression.DecompressBlock(stream, Header.CompressedBlocksInfoSize, fallbackStream, Header.UncompressedBlocksInfoSize);
 					}
-					ReadMetadata(new MemoryStream(uncompressedBytes), uncompressedSize);
+					catch (Exception exception) when (exception is InvalidDataException or EndOfStreamException)
+					{
+						throw new InvalidDataException("The LZ4 bundle metadata is invalid.", exception);
+					}
+					fallbackStream.Position = 0;
+					ReadMetadata(fallbackStream, Header.UncompressedBlocksInfoSize);
 				}
 				break;
 
 			case CompressionType.Lzham:
-				UnsupportedBundleDecompression.ThrowLzham(NameFixed);
+				using (SmartStream uncompressedStream = Header.UncompressedBlocksInfoSize <= MaximumInMemoryMetadataSize
+					? SmartStream.CreateMemory()
+					: SmartStream.CreateTemp())
+				{
+					try
+					{
+						Lz4Compression.DecompressBlock(stream, Header.CompressedBlocksInfoSize, uncompressedStream,
+							Header.UncompressedBlocksInfoSize, isArknightsCustom: true);
+					}
+					catch (Exception exception) when (exception is InvalidDataException or EndOfStreamException)
+					{
+						UnsupportedBundleDecompression.ThrowLzham(NameFixed, exception);
+					}
+					uncompressedStream.Position = 0;
+					ReadMetadata(uncompressedStream, Header.UncompressedBlocksInfoSize);
+				}
+				break;
+
+			case CompressionType.ArknightsCustom:
+				using (SmartStream uncompressedStream = Header.UncompressedBlocksInfoSize <= MaximumInMemoryMetadataSize
+					? SmartStream.CreateMemory()
+					: SmartStream.CreateTemp())
+				{
+					try
+					{
+						Lz4Compression.DecompressBlock(stream, Header.CompressedBlocksInfoSize, uncompressedStream,
+							Header.UncompressedBlocksInfoSize, isArknightsCustom: true);
+					}
+					catch (Exception exception) when (exception is InvalidDataException or EndOfStreamException)
+					{
+						throw new InvalidDataException($"The Arknights custom LZ4 metadata block is invalid. File: {NameFixed}", exception);
+					}
+					uncompressedStream.Position = 0;
+					ReadMetadata(uncompressedStream, Header.UncompressedBlocksInfoSize);
+				}
 				break;
 
 			default:
@@ -102,15 +174,50 @@ public sealed class FileStreamBundleFile : FileContainer
 		}
 	}
 
+
+	internal static long GetBlocksInfoPosition(long basePosition, long bundleSize, int compressedSize, long streamLength)
+	{
+		if (basePosition < 0 || basePosition > streamLength || bundleSize < 0 || compressedSize < 0
+			|| compressedSize > bundleSize)
+		{
+			throw new InvalidDataException("Invalid bundle size or compressed metadata size.");
+		}
+
+		long metadataPosition;
+		try
+		{
+			metadataPosition = checked(basePosition + bundleSize - compressedSize);
+		}
+		catch (OverflowException exception)
+		{
+			throw new InvalidDataException("Bundle metadata offset exceeds the supported range.", exception);
+		}
+
+		if (metadataPosition < basePosition || metadataPosition > streamLength)
+		{
+			throw new InvalidDataException("Bundle metadata offset is outside the bundle stream.");
+		}
+		return metadataPosition;
+	}
+
 	private void ReadMetadata(Stream stream, int metadataSize)
 	{
+		if (metadataSize < 0)
+		{
+			throw new InvalidDataException("Bundle metadata size cannot be negative.");
+		}
 		long metadataPosition = stream.Position;
+		if (metadataPosition < 0 || metadataPosition > stream.Length || metadataSize > stream.Length - metadataPosition)
+		{
+			throw new InvalidDataException("Bundle metadata range exceeds the available stream.");
+		}
+		long metadataEnd = metadataSize == 0 ? stream.Length : metadataPosition + metadataSize;
 		using (EndianReader reader = new EndianReader(stream, EndianType.BigEndian))
 		{
-			BlocksInfo = BlocksInfo.Read(reader, Header.Version);
+			BlocksInfo = BlocksInfo.Read(reader, Header.Version, metadataEnd);
 			if (Header.Flags.GetBlocksAndDirectoryInfoCombined())
 			{
-				DirectoryInfo = DirectoryInfo<FileStreamNode>.Read(reader);
+				DirectoryInfo = DirectoryInfo<FileStreamNode>.Read(reader, FileStreamNode.MinimumSerializedSize, metadataEnd, FileStreamNode.Read);
 			}
 		}
 		if (metadataSize > 0)
@@ -154,7 +261,7 @@ public sealed class FileStreamBundleFile : FileContainer
 		{
 			try
 			{
-				SmartStream entryStream = blockReader.ReadEntry(entry);
+				using SmartStream entryStream = blockReader.ReadEntry(entry);
 				AddResourceFile(new ResourceFile(entryStream, FilePath, entry.Path));
 			}
 			catch (Exception ex)

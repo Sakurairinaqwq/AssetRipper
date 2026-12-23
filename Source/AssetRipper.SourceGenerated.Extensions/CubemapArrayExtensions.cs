@@ -22,7 +22,7 @@ public static class CubemapArrayExtensions
 		}
 		else if (texture.Has_StreamData() && texture.StreamData.IsSet())
 		{
-			return texture.StreamData.GetContent(texture.Collection);
+			return texture.StreamData.GetContent(texture.Collection) ?? [];
 		}
 		else
 		{
@@ -49,6 +49,12 @@ public static class CubemapArrayExtensions
 	public static int GetCompleteImageSize(this ICubemapArray texture)
 	{
 		int depth = texture.GetDepth();
-		return depth > 0 ? (int)texture.DataSize / depth : 0;
+		if (depth <= 0 || texture.DataSize % (uint)depth != 0)
+		{
+			return 0;
+		}
+
+		uint imageSize = texture.DataSize / (uint)depth;
+		return imageSize <= int.MaxValue ? (int)imageSize : 0;
 	}
 }

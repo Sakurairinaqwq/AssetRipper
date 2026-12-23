@@ -45,13 +45,20 @@ public static class StateConstantExtensions
 	{
 		if (stateConstant.Has_NameID())
 		{
-			return tos[stateConstant.NameID];
+			return tos.TryGetValue(stateConstant.NameID, out Utf8String? name)
+				? name
+				: new Utf8String($"State_{stateConstant.NameID}");
 		}
 
 		// ParentStateMachineName.StateName
 		// Periods are used for concatenating State and StateMachine Names to get their paths.
 		// Unity Editor doesn't allow periods in State and StateMachine Names.
-		Utf8String _statePath = tos[stateConstant.ID];
+		if (!tos.TryGetValue(stateConstant.ID, out Utf8String? statePathValue))
+		{
+			return new Utf8String($"State_{stateConstant.ID}");
+		}
+
+		Utf8String _statePath = statePathValue;
 		string statePath = _statePath.String;
 		int pathDelimiterPos = statePath.IndexOf('.');
 		if (pathDelimiterPos != -1 && pathDelimiterPos + 1 < statePath.Length)

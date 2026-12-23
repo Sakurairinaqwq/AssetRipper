@@ -7,7 +7,8 @@ public static class AssemblyDefinitionExporter
 {
 	public static void Export(AssemblyDefinitionDetails details, FileSystem fileSystem, Dictionary<string, UnityGuid> referenceAssemblies)
 	{
-		string assetPath = fileSystem.Path.Join(details.OutputFolder, $"{details.AssemblyName}.asmdef");
+		string assetFileName = $"{ScriptExportCollectionBase.FixExportPathSegment(details.AssemblyName)}.asmdef";
+		string assetPath = fileSystem.Path.Join(details.OutputFolder, assetFileName);
 
 		AssemblyDefinitionAsset asset = new AssemblyDefinitionAsset(details.AssemblyName);
 		ModuleDefinition? module = details.Assembly?.ManifestModule;

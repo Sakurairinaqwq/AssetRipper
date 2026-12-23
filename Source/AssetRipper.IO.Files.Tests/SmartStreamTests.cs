@@ -37,6 +37,46 @@ public class SmartStreamTests
 	}
 
 	[Test]
+	public async Task RandomAccessPartialStreamRejectsNegativeAndOverflowingPositions()
+	{
+		using SmartStream baseStream = SmartStream.CreateTemp();
+		baseStream.Write([1, 2, 3, 4]);
+		using SmartStream partialStream = baseStream.CreatePartial(1, 2);
+
+		await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => Task.Run(() => partialStream.Position = -1));
+		await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => Task.Run(() => partialStream.Position = long.MaxValue));
+		await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => Task.Run(() => partialStream.Seek(-1, SeekOrigin.Begin)));
+		await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => Task.Run(() => partialStream.Seek(long.MaxValue, SeekOrigin.Current)));
+		await Assert.ThrowsAsync<ArgumentException>(() => Task.Run(() => partialStream.Seek(0, (SeekOrigin)int.MaxValue)));
+
+		await Assert.That(partialStream.Position).IsEqualTo(0);
+		await Assert.That(partialStream.ReadByte()).IsEqualTo(2);
+	}
+
+	[Test]
+	public async Task RandomAccessPartialRangeCanExceedArrayLength()
+	{
+		using SmartStream source = SmartStream.CreateTemp();
+		long largeLength = (long)int.MaxValue + 1;
+		source.SetLength(largeLength);
+
+		using SmartStream partial = source.CreatePartial(0, largeLength);
+		using SmartStream nestedPartial = partial.CreatePartial(1, largeLength - 1);
+
+		await Assert.That(partial.Length).IsEqualTo(largeLength);
+		await Assert.That(nestedPartial.Length).IsEqualTo(largeLength - 1);
+	}
+
+	[Test]
+	public async Task LargePartialRangeStillRejectsArrayCopyFallback()
+	{
+		VirtualLengthFileSystem fileSystem = new();
+		using SmartStream source = SmartStream.OpenRead("payload", fileSystem);
+
+		await Assert.That(() => source.CreatePartial(0, (long)int.MaxValue + 1)).Throws<ArgumentOutOfRangeException>();
+	}
+
+	[Test]
 	public async Task ToArrayMakesAPerfectCopyForMemorySmartStreams()
 	{
 		const int Length = 87;
@@ -99,5 +139,53 @@ public class SmartStreamTests
 			await Assert.ThrowsAsync<NullReferenceException>(() => Task.Run(() => SmartStream.CreateNull().Position = default));
 			await Assert.ThrowsAsync<NullReferenceException>(() => Task.Run(() => SmartStream.CreateNull().ToArray()));
 		}
+	}
+
+	private sealed class VirtualLengthFileSystem : FileSystem
+	{
+		public VirtualLengthFileSystem()
+		{
+			File = new VirtualLengthFileImplementation(this);
+		}
+
+		public override FileImplementation File { get; }
+		public override DirectoryImplementation Directory => throw new NotSupportedException();
+		public override PathImplementation Path => throw new NotSupportedException();
+		public override string TemporaryDirectory { get; set; } = "/temp";
+
+		private sealed class VirtualLengthFileImplementation(FileSystem fileSystem) : FileImplementation(fileSystem)
+		{
+			public override Stream OpenRead(string path) => new VirtualLengthStream();
+		}
+	}
+
+	private sealed class VirtualLengthStream : Stream
+	{
+		public override bool CanRead => true;
+		public override bool CanSeek => true;
+		public override bool CanWrite => false;
+		public override long Length => (long)int.MaxValue + 1;
+		public override long Position { get; set; }
+
+		public override void Flush() { }
+		public override int Read(byte[] buffer, int offset, int count) => 0;
+		public override int Read(Span<byte> buffer) => 0;
+		public override long Seek(long offset, SeekOrigin origin)
+		{
+			long position = origin switch
+			{
+				SeekOrigin.Begin => offset,
+				SeekOrigin.Current => Position + offset,
+				SeekOrigin.End => Length + offset,
+				_ => throw new ArgumentOutOfRangeException(nameof(origin)),
+			};
+			if (position < 0 || position > Length)
+			{
+				throw new ArgumentOutOfRangeException(nameof(offset));
+			}
+			return Position = position;
+		}
+		public override void SetLength(long value) => throw new NotSupportedException();
+		public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 	}
 }

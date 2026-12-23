@@ -27,6 +27,7 @@ public sealed class SerializedFile : FileBase
 	public FormatVersion Generation { get; private set; }
 	public UnityVersion Version { get; private set; }
 	public BuildTarget Platform { get; private set; }
+	public uint LongFileID { get; private set; }
 	public TransferInstructionFlags Flags
 	{
 		get
@@ -109,7 +110,8 @@ public sealed class SerializedFile : FileBase
 	public static bool IsSerializedFile(Stream stream)
 	{
 		using EndianReader reader = new EndianReader(stream, EndianType.BigEndian);
-		return SerializedFileHeader.IsSerializedFileHeader(reader, stream.Length);
+		long remainingLength = stream.Length - stream.Position;
+		return SerializedFileHeader.IsSerializedFileHeader(reader, remainingLength);
 	}
 
 	public static bool IsSerializedFile(string filePath, FileSystem fileSystem)
@@ -125,14 +127,16 @@ public sealed class SerializedFile : FileBase
 
 	public override void Read(SmartStream stream)
 	{
+		long basePosition = stream.Position;
+		using PartialStream fileStream = new(stream, basePosition, stream.Length - basePosition);
 		SerializedFileHeader header = new();
-		header.Read(stream);
+		header.Read(fileStream);
 		if (SerializedFileMetadata.IsMetadataAtTheEnd(header.Version))
 		{
-			stream.Position = header.FileSize - header.MetadataSize;
+			fileStream.Position = header.FileSize - header.MetadataSize;
 		}
 		SerializedFileMetadata metadata = new();
-		metadata.Read(stream, header);
+		metadata.Read(fileStream, header);
 
 		SetProperties(header, metadata);
 	}
@@ -142,6 +146,7 @@ public sealed class SerializedFile : FileBase
 		Generation = header.Version;
 		Version = metadata.UnityVersion;
 		Platform = metadata.TargetPlatform;
+		LongFileID = metadata.LongFileID;
 		EndianType = GetEndianType(header, metadata);
 		m_dependencies = metadata.Externals;
 		m_objects = metadata.Object;
@@ -154,6 +159,22 @@ public sealed class SerializedFile : FileBase
 	}
 
 	public override void Write(Stream stream)
+	{
+		ArgumentNullException.ThrowIfNull(stream);
+		if (stream.Position == 0)
+		{
+			WriteCore(stream);
+		}
+		else
+		{
+			// Every alignment and offset in a serialized file is relative to its own
+			// header, including when the file is written inside a larger stream.
+			using FileWriteStream fileStream = new(stream);
+			WriteCore(fileStream);
+		}
+	}
+
+	private void WriteCore(Stream stream)
 	{
 		long initialPosition = stream.Position;
 		SerializedFileHeader header = new()
@@ -168,6 +189,7 @@ public sealed class SerializedFile : FileBase
 		{
 			UnityVersion = Version,
 			TargetPlatform = Platform,
+			LongFileID = LongFileID,
 			Externals = m_dependencies ?? [],
 			Object = m_objects ?? [],
 			Types = m_types ?? [],
@@ -237,6 +259,48 @@ public sealed class SerializedFile : FileBase
 		}
 	}
 
+	/// <summary>
+	/// Presents the current output position as zero while leaving the destination open.
+	/// </summary>
+	private sealed class FileWriteStream(Stream destination) : Stream
+	{
+		private readonly long origin = destination.Position;
+
+		public override bool CanRead => false;
+		public override bool CanSeek => destination.CanSeek;
+		public override bool CanWrite => destination.CanWrite;
+		public override long Length => Math.Max(0, destination.Length - origin);
+		public override long Position
+		{
+			get => destination.Position - origin;
+			set
+			{
+				ArgumentOutOfRangeException.ThrowIfNegative(value);
+				destination.Position = checked(origin + value);
+			}
+		}
+
+		public override void Flush() => destination.Flush();
+		public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+		public override void SetLength(long value) => throw new NotSupportedException();
+		public override void Write(byte[] buffer, int offset, int count) => destination.Write(buffer, offset, count);
+		public override void Write(ReadOnlySpan<byte> buffer) => destination.Write(buffer);
+		public override void WriteByte(byte value) => destination.WriteByte(value);
+
+		public override long Seek(long offset, SeekOrigin seekOrigin)
+		{
+			long position = seekOrigin switch
+			{
+				SeekOrigin.Begin => offset,
+				SeekOrigin.Current => checked(Position + offset),
+				SeekOrigin.End => checked(Length + offset),
+				_ => throw new ArgumentOutOfRangeException(nameof(seekOrigin)),
+			};
+			Position = position;
+			return position;
+		}
+	}
+
 	public static SerializedFile FromFile(string filePath, FileSystem fileSystem)
 	{
 		string fileName = fileSystem.Path.GetFileName(filePath);
@@ -251,6 +315,7 @@ public sealed class SerializedFile : FileBase
 			Generation = builder.Generation,
 			Version = builder.Version,
 			Platform = builder.Platform,
+			LongFileID = builder.LongFileID,
 			EndianType = builder.EndianType,
 			m_dependencies = builder.Dependencies.ToArray(),
 			m_objects = builder.Objects.ToArray(),

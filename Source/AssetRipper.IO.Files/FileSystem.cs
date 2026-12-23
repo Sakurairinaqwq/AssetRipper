@@ -21,10 +21,13 @@ public partial class FileSystem
 
 	public partial class FileImplementation
 	{
+		public virtual void Move(string sourcePath, string destinationPath, bool overwrite) => throw new NotSupportedException();
+
 		public string CreateTemporary()
 		{
-			Directory.Create(Parent.TemporaryDirectory);
-			string path = Path.Join(Parent.TemporaryDirectory, GetRandomString());
+			string temporaryDirectory = Parent.TemporaryDirectory;
+			Directory.Create(temporaryDirectory);
+			string path = Path.Join(temporaryDirectory, GetRandomString());
 			File.Create(path).Dispose();
 			return path;
 		}
@@ -35,6 +38,12 @@ public partial class FileSystem
 		public virtual void Create(string path) => throw new NotSupportedException();
 
 		public virtual void Delete(string path) => throw new NotSupportedException();
+
+		/// <summary>
+		/// Returns whether a path between the given root and target is a reparse point.
+		/// File systems without reparse-point semantics return false.
+		/// </summary>
+		public virtual bool HasReparsePointInPath(string rootPath, string targetPath) => false;
 
 		public string CreateTemporary()
 		{
@@ -72,7 +81,7 @@ public partial class FileSystem
 		name ??= Path.GetFileNameWithoutExtension(validFileName);
 		if (!IsReservedName(name))
 		{
-			if (!File.Exists(Path.Join(dirPath, validFileName)))
+			if (!IsPathOccupied(Path.Join(dirPath, validFileName)))
 			{
 				return validFileName;
 			}
@@ -86,7 +95,7 @@ public partial class FileSystem
 		for (int counter = initial; counter < int.MaxValue; counter++)
 		{
 			string proposedName = $"{name}_{counter}{ext}";
-			if (!File.Exists(Path.Join(dirPath, proposedName)))
+			if (!IsPathOccupied(Path.Join(dirPath, proposedName)))
 			{
 				UniqueNamesByInitialPath[key] = counter;
 				return proposedName;
@@ -94,6 +103,8 @@ public partial class FileSystem
 		}
 		throw new Exception($"Can't generate unique name for file {fileName} in directory {dirPath}");
 	}
+
+	private bool IsPathOccupied(string path) => File.Exists(path) || Directory.Exists(path);
 
 	private Dictionary<string, int> UniqueNamesByInitialPath { get; } = [];
 

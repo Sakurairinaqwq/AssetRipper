@@ -1,6 +1,7 @@
 using AssetRipper.Assets.Collections;
 using AssetRipper.Assets.Generics;
 using AssetRipper.Checksum;
+using AssetRipper.Import.Logging;
 using AssetRipper.SourceGenerated.Classes.ClassID_1101;
 using AssetRipper.SourceGenerated.Classes.ClassID_1102;
 using AssetRipper.SourceGenerated.Classes.ClassID_1107;
@@ -56,6 +57,8 @@ internal sealed class AnimatorStateMachineContext
 	/// Used/Created when Unknown StateMachines couldn't be placed in any other FullPath StateMachine
 	/// </summary>
 	private IAnimatorStateMachine? ExtraStateMachine = null;
+	private readonly Dictionary<uint, IAnimatorStateMachine> RecoveredIntermediateStateMachines = new();
+	private readonly List<IAnimatorStateMachine> RecoveredIntermediateStateMachineList = new();
 	/// <summary>
 	/// A temporary invalid name: "."
 	/// </summary>
@@ -288,8 +291,10 @@ internal sealed class AnimatorStateMachineContext
 			{
 				// No States to help resolve StateMachine Names
 				// still can give Name to Root StateMachine using Layer
-				string rootStateMachineName = Controller.TOS[Layer.Binding].String.Replace('.', '_');
+				string rootStateMachineName = GetLayerName().Replace('.', '_');
 				IndexedStateMachines[0].Name = rootStateMachineName;
+				StateContext.AddStateMachineFullPath(rootStateMachineName, IndexedStateMachines[0].FullPathID);
+				UnknownFullPaths = IndexedStateMachines.Length - 1;
 			}
 		}
 		else
@@ -306,7 +311,7 @@ internal sealed class AnimatorStateMachineContext
 			{
 				// empty Main StateMachine. its better to resolve Name now
 				IAnimatorStateMachine stateMachine = VirtualAnimationFactory.CreateStateMachine(VirtualFile, Controller, LayerIndex);
-				stateMachine.Name = Controller.TOS[Layer.Binding].String.Replace('.', '_');
+				stateMachine.Name = GetLayerName();
 				IndexedStateMachines[0] = new(stateMachine);
 			}
 			else
@@ -319,7 +324,7 @@ internal sealed class AnimatorStateMachineContext
 				mainStateMachine.SetChildStateMachineCapacity(IndexedStateMachines.Length - 1);
 
 				// ensure Root StateMachine will be at index 0
-				IndexedStateMachines[0] = new(mainStateMachine);
+				IndexedStateMachines[0] = new(mainStateMachine, StateContext.GetParentForState(StateContext.DefaultStateIndex));
 				// initialize the rest of StateMachines
 				int j = 1;
 				foreach (string stateMachineName in StateContext.GetUniqueStateMachinePaths())
@@ -328,7 +333,8 @@ internal sealed class AnimatorStateMachineContext
 					{
 						IAnimatorStateMachine stateMachine = VirtualAnimationFactory.CreateStateMachine(VirtualFile, Controller, LayerIndex);
 						stateMachine.Name = stateMachineName;
-						IndexedStateMachines[j] = new(stateMachine);
+						StateContext.TryGetStateMachinePathID(stateMachineName, out uint stateMachinePathID);
+						IndexedStateMachines[j] = new(stateMachine, stateMachinePathID);
 						j++;
 						// set Child StateMachines
 						mainStateMachine.ChildStateMachineP.Add(stateMachine);
@@ -472,6 +478,11 @@ internal sealed class AnimatorStateMachineContext
 		else
 		{
 			// State
+			if (destinationState >= (uint)StateMachineConstant.StateConstantArray.Count)
+			{
+				return false;
+			}
+
 			stateDestination = StateContext.GetState((int)destinationState);
 			return true;
 		}
@@ -480,6 +491,13 @@ internal sealed class AnimatorStateMachineContext
 	private int GetStateMachineIndexForId(uint fullPathID)
 	{
 		return IndexedStateMachines.IndexOf(ism => ism.FullPathID == fullPathID);
+	}
+
+	private string GetLayerName()
+	{
+		return Controller.TOS.TryGetValue(Layer.Binding, out Utf8String? layerName)
+			? layerName.String.Replace('.', '_')
+			: $"Layer_{LayerIndex}";
 	}
 
 	private static bool IsDeeperHierarchy(string currentPath, string newPath)
@@ -681,17 +699,45 @@ internal sealed class AnimatorStateMachineContext
 
 	private int GetUnknownParentForFlaggedStateMachine(int flagStateMachineIndex)
 	{
-		// There can be Flagged StateMachines nested into other Flaggeds,
-		//   but going up its sub-hierarchy there will always be an Unknown-FullPath StateMachine (no Name)
-
-		uint parentFullPathID = IndexedStateMachines[flagStateMachineIndex].ParentFullPathID;
-		int parentIndex = GetStateMachineIndexForId(parentFullPathID);
-		while (!IndexedStateMachines[parentIndex].Name.IsEmpty)
+		// There can be Flagged StateMachines nested into other Flaggeds.
+		// Well-formed data eventually reaches an Unknown-FullPath StateMachine.
+		HashSet<int> visitedIndexes = new();
+		int currentIndex = flagStateMachineIndex;
+		while (currentIndex >= 0 && currentIndex < IndexedStateMachines.Length)
 		{
-			parentFullPathID = IndexedStateMachines[parentIndex].ParentFullPathID;
-			parentIndex = GetStateMachineIndexForId(parentFullPathID);
+			StateMachineData currentStateMachine = IndexedStateMachines[currentIndex];
+			if (currentStateMachine.Name.IsEmpty)
+			{
+				return currentIndex;
+			}
+
+			if (currentStateMachine.Name != StateMachineFlagName || !visitedIndexes.Add(currentIndex))
+			{
+				break;
+			}
+
+			int parentIndex = GetStateMachineIndexForId(currentStateMachine.ParentFullPathID);
+			if (parentIndex < 0 || parentIndex >= IndexedStateMachines.Length)
+			{
+				break;
+			}
+
+			currentIndex = parentIndex;
 		}
-		return parentIndex;
+
+		// Malformed parent chains cannot be used to infer a hierarchy. Return every
+		// flagged member in the chain to the normal unresolved-state fallback path.
+		foreach (int visitedIndex in visitedIndexes)
+		{
+			StateMachineData stateMachine = IndexedStateMachines[visitedIndex];
+			if (stateMachine.Name == StateMachineFlagName)
+			{
+				stateMachine.Name = Utf8String.Empty;
+				stateMachine.ParentFullPathID = 0;
+			}
+		}
+
+		return flagStateMachineIndex;
 	}
 
 	private void CreateEntryTransitions()
@@ -719,10 +765,10 @@ internal sealed class AnimatorStateMachineContext
 
 			// Default State for StateMachine
 			uint destination = entryTransitions[^1].Destination;
-			if (destination != uint.MaxValue)
+			if (destination != uint.MaxValue &&
+				TryGetDestinationState(destination, out IAnimatorState? defaultState, out _, out _) &&
+				defaultState is not null)
 			{
-				int defaultStateIndex = (int)destination;
-				IAnimatorState defaultState = StateContext.GetState(defaultStateIndex);
 				stateMachine.DefaultStateP = defaultState;
 			}
 		}
@@ -763,16 +809,7 @@ internal sealed class AnimatorStateMachineContext
 		{
 			StateMachineData childStateMachineData = IndexedStateMachines[childIndex];
 			IAnimatorStateMachine childStateMachine = childStateMachineData.StateMachine;
-			IAnimatorStateMachine parentStateMachine;
-			if (childStateMachineData.ParentFullPathID == 0) // Unknown StateMachines without possible parent are assigned to ExtraStateMachine
-			{
-				parentStateMachine = ExtraStateMachine!;
-			}
-			else
-			{
-				int parentIndex = GetStateMachineIndexForId(childStateMachineData.ParentFullPathID);
-				parentStateMachine = IndexedStateMachines[parentIndex].StateMachine;
-			}
+			IAnimatorStateMachine parentStateMachine = ResolveParentStateMachine(childStateMachineData.ParentFullPathID, new HashSet<uint>());
 
 			// set Child StateMachine for its found Parent
 			if (parentStateMachine.Has_ChildStateMachines())
@@ -844,6 +881,73 @@ internal sealed class AnimatorStateMachineContext
 		{
 			parent.StateMachine.TrimChildStateMachines();
 		}
+		foreach (IAnimatorStateMachine parent in RecoveredIntermediateStateMachineList)
+		{
+			parent.TrimChildStateMachines();
+		}
+	}
+
+	private IAnimatorStateMachine ResolveParentStateMachine(uint parentFullPathID, HashSet<uint> activePathIDs)
+	{
+		if (parentFullPathID == 0)
+		{
+			return ExtraStateMachine ?? RootStateMachine;
+		}
+
+		int parentIndex = GetStateMachineIndexForId(parentFullPathID);
+		if (parentIndex >= 0)
+		{
+			return IndexedStateMachines[parentIndex].StateMachine;
+		}
+
+		if (RecoveredIntermediateStateMachines.TryGetValue(parentFullPathID, out IAnimatorStateMachine? recovered))
+		{
+			return recovered;
+		}
+
+		if (!StateContext.TryGetStateMachinePath(parentFullPathID, out string fullPath)
+			|| string.IsNullOrEmpty(fullPath)
+			|| !activePathIDs.Add(parentFullPathID))
+		{
+			Logger.Warning(LogCategory.Processing, $"AnimatorController '{Controller.Name}' has an unresolved or cyclic state-machine parent path ID {parentFullPathID}. The state machine will be attached to its recovered root.");
+			return ExtraStateMachine ?? RootStateMachine;
+		}
+
+		try
+		{
+			int pathDelimiterIndex = fullPath.LastIndexOf('.');
+			if (pathDelimiterIndex < 0
+				|| !StateContext.TryGetStateMachinePathID(fullPath[..pathDelimiterIndex], out uint grandparentFullPathID))
+			{
+				Logger.Warning(LogCategory.Processing, $"AnimatorController '{Controller.Name}' is missing state machine path ID {parentFullPathID} without a recoverable parent path. The state machine will be attached to its recovered root.");
+				return ExtraStateMachine ?? RootStateMachine;
+			}
+
+			IAnimatorStateMachine grandparent = ResolveParentStateMachine(grandparentFullPathID, activePathIDs);
+			IAnimatorStateMachine intermediate = VirtualAnimationFactory.CreateStateMachine(VirtualFile, Controller, LayerIndex, parentFullPathID);
+			intermediate.Name = fullPath[(pathDelimiterIndex + 1)..];
+			RecoveredIntermediateStateMachines.Add(parentFullPathID, intermediate);
+			RecoveredIntermediateStateMachineList.Add(intermediate);
+			AddChildStateMachine(grandparent, intermediate);
+			return intermediate;
+		}
+		finally
+		{
+			activePathIDs.Remove(parentFullPathID);
+		}
+	}
+
+	private static void AddChildStateMachine(IAnimatorStateMachine parent, IAnimatorStateMachine child)
+	{
+		if (parent.Has_ChildStateMachines())
+		{
+			ChildAnimatorStateMachine childStateMachine = parent.ChildStateMachines.AddNew();
+			childStateMachine.StateMachine.SetAsset(parent.Collection, child);
+		}
+		else
+		{
+			parent.ChildStateMachine.AddNew().SetAsset(parent.Collection, child);
+		}
 	}
 
 	private void SetChildrenPositions()
@@ -855,6 +959,10 @@ internal sealed class AnimatorStateMachineContext
 		if (ExtraStateMachine != null)
 		{
 			ProcessChildrenPosForStateMachine(ExtraStateMachine);
+		}
+		foreach (IAnimatorStateMachine stateMachine in RecoveredIntermediateStateMachineList)
+		{
+			ProcessChildrenPosForStateMachine(stateMachine);
 		}
 	}
 
@@ -930,7 +1038,7 @@ internal sealed class AnimatorStateMachineContext
 					return false;
 				// if offered parent wasn't valid, try with its parent. Recursive
 				int possibleParentIndex = GetStateMachineIndexForId(possibleParentStateMachineFullPathID);
-				if (possibleParentIndex != 0) // Root StateMachine doesn't have parent
+				if (possibleParentIndex > 0) // Root StateMachine doesn't have parent
 				{
 					return TryAssignPossibleParent(stateMachineIndex, IndexedStateMachines[possibleParentIndex].ParentFullPathID);
 				}
@@ -949,7 +1057,7 @@ internal sealed class AnimatorStateMachineContext
 				return false;
 			// if offered parent wasn't valid, try with its parent. Recursive
 			int possibleParentIndex = GetStateMachineIndexForId(possibleParentStateMachineFullPathID);
-			if (possibleParentIndex != 0) // Root StateMachine doesn't have parent
+			if (possibleParentIndex > 0) // Root StateMachine doesn't have parent
 			{
 				return TryAssignPossibleParent(stateMachineIndex, IndexedStateMachines[possibleParentIndex].ParentFullPathID);
 			}
@@ -1059,7 +1167,7 @@ internal sealed class AnimatorStateMachineContext
 						pr = new();
 						UnknownStateMachineRestrictions[stateMachineDestinationIndex] = pr;
 					}
-					if (pr.NotUnder.All(fullPath => !stateMachineSourceFullPath.StartsWith(fullPath)))
+					if (pr.NotUnder.All(fullPath => !IsSameOrNestedStateMachinePath(stateMachineSourceFullPath, fullPath)))
 						pr.NotUnder.Add(stateMachineSourceFullPath);
 				}
 				// Rule 2) destination StateMachine cannot be parent of source StateMachine
@@ -1087,7 +1195,7 @@ internal sealed class AnimatorStateMachineContext
 		{
 			if (pr.NotUnder.Count > 1) // remove StateMachine FullPaths from NotUnder when contained in another NotUnder FullPath
 			{
-				string[] temp = pr.NotUnder.Where(fullPath => pr.NotUnder.All(otherFullPath => fullPath == otherFullPath || !fullPath.StartsWith(otherFullPath))).ToArray();
+				string[] temp = pr.NotUnder.Where(fullPath => pr.NotUnder.All(otherFullPath => fullPath == otherFullPath || !IsSameOrNestedStateMachinePath(fullPath, otherFullPath))).ToArray();
 				pr.NotUnder.Clear();
 				pr.NotUnder.AddRange(temp);
 			}
@@ -1096,7 +1204,7 @@ internal sealed class AnimatorStateMachineContext
 			{
 				if (StateContext.TryGetStateMachinePath(pr.NoDirect[i], out string fullPath)) // always true, getting fullPath here
 				{
-					if (pr.NotUnder.Any(_fullPath => fullPath.StartsWith(_fullPath)))
+					if (pr.NotUnder.Any(_fullPath => IsSameOrNestedStateMachinePath(fullPath, _fullPath)))
 						pr.NoDirect.RemoveAt(i);
 				}
 			}
@@ -1108,9 +1216,16 @@ internal sealed class AnimatorStateMachineContext
 		if (!UnknownStateMachineRestrictions.TryGetValue(stateMachineIndex, out ParentingRestrictions pr))
 			return true;
 		if (pr.NoDirect.Contains(parentFullPathID) ||
-			pr.NotUnder.Any(badFullPath => parentFullPath.StartsWith(badFullPath)))
+			pr.NotUnder.Any(badFullPath => IsSameOrNestedStateMachinePath(parentFullPath, badFullPath)))
 			return false;
 		return true;
+	}
+
+	internal static bool IsSameOrNestedStateMachinePath(string path, string possibleAncestor)
+	{
+		return possibleAncestor.Length == 0
+			|| path.Equals(possibleAncestor, StringComparison.Ordinal)
+			|| path.StartsWith(string.Concat(possibleAncestor, '.'), StringComparison.Ordinal);
 	}
 
 	private static string GetReversedFullPath(string parentFullPath, uint fullPathID)

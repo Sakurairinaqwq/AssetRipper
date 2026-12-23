@@ -17,9 +17,9 @@ internal sealed class DictionaryObject : CustomInjectedObjectBase
 		DictionaryObject:
 		  emptyDictionary: {}
 		  vectorDictionary:
-		  - first: {x: 0, y: 0, z: 0}
+		  - first: {x: 0, 'y': 0, z: 0}
 		    second: 0
-		  - first: {x: 0, y: 0, z: 0}
+		  - first: {x: 0, 'y': 0, z: 0}
 		    second: 0
 
 		""";

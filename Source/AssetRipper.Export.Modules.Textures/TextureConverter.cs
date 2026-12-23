@@ -28,6 +28,7 @@ public static class TextureConverter
 		public bool IsCrunched => TextureFormat.IsCrunched();
 		public bool UsesTextureFormat => TextureFormat != default;
 		public bool UsesGraphicsFormat => GraphicsFormat != default;
+		public bool IsTexture3D { get; init; }
 	}
 
 	public static bool TryConvertToBitmap(IImageTexture texture, out DirectBitmap bitmap)
@@ -50,8 +51,23 @@ public static class TextureConverter
 
 	public static bool TryConvertToBitmap(ITexture3D texture, out DirectBitmap bitmap)
 	{
-		byte[] buffer = texture.GetImageData();
+		byte[] buffer;
+		try
+		{
+			buffer = texture.GetImageData();
+		}
+		catch (Exception exception) when (exception is InvalidDataException or EndOfStreamException or ArgumentException or OverflowException)
+		{
+			Logger.Log(LogType.Error, LogCategory.Export, $"Texture image data is invalid and cannot be decoded: {exception.Message}");
+			bitmap = DirectBitmap.Empty;
+			return false;
+		}
 		if (buffer.Length == 0)
+		{
+			bitmap = DirectBitmap.Empty;
+			return false;
+		}
+		if (!TryGetCompleteImageSize(texture, out int imageSize))
 		{
 			bitmap = DirectBitmap.Empty;
 			return false;
@@ -63,8 +79,9 @@ public static class TextureConverter
 			Width = texture.Width,
 			Height = texture.Height,
 			Depth = texture.Depth,
-			ImageSize = texture.GetCompleteImageSize(),
+			ImageSize = imageSize,
 			Version = texture.Collection.Version,
+			IsTexture3D = true,
 		};
 
 		if (!TryConvertToBitmap(options, buffer, out bitmap))
@@ -75,7 +92,7 @@ public static class TextureConverter
 		bitmap.FlipY();
 
 		// despite the name, this packing works for different formats
-		if (texture.LightmapFormatE == TextureUsageMode.NormalmapDXT5nm)
+		if (texture.GetLightmapFormat() == TextureUsageMode.NormalmapDXT5nm)
 		{
 			UnpackNormal(bitmap);
 		}
@@ -85,8 +102,23 @@ public static class TextureConverter
 
 	public static bool TryConvertToBitmap(ITexture2DArray texture, out DirectBitmap bitmap)
 	{
-		byte[] buffer = texture.GetImageData();
+		byte[] buffer;
+		try
+		{
+			buffer = texture.GetImageData();
+		}
+		catch (Exception exception) when (exception is InvalidDataException or EndOfStreamException or ArgumentException or OverflowException)
+		{
+			Logger.Log(LogType.Error, LogCategory.Export, $"Texture image data is invalid and cannot be decoded: {exception.Message}");
+			bitmap = DirectBitmap.Empty;
+			return false;
+		}
 		if (buffer.Length == 0)
+		{
+			bitmap = DirectBitmap.Empty;
+			return false;
+		}
+		if (!TryGetCompleteImageSize(texture, out int imageSize))
 		{
 			bitmap = DirectBitmap.Empty;
 			return false;
@@ -98,7 +130,7 @@ public static class TextureConverter
 			Width = texture.Width,
 			Height = texture.Height,
 			Depth = texture.Depth,
-			ImageSize = texture.GetCompleteImageSize(),
+			ImageSize = imageSize,
 			Version = texture.Collection.Version,
 		};
 
@@ -109,13 +141,34 @@ public static class TextureConverter
 
 		bitmap.FlipY();
 
+		if (texture.Has_UsageMode() && texture.UsageModeE == TextureUsageMode.NormalmapDXT5nm)
+		{
+			UnpackNormal(bitmap);
+		}
+
 		return true;
 	}
 
 	public static bool TryConvertToBitmap(ICubemapArray texture, out DirectBitmap bitmap)
 	{
-		byte[] buffer = texture.GetImageData();
+		byte[] buffer;
+		try
+		{
+			buffer = texture.GetImageData();
+		}
+		catch (Exception exception) when (exception is InvalidDataException or EndOfStreamException or ArgumentException or OverflowException)
+		{
+			Logger.Log(LogType.Error, LogCategory.Export, $"Texture image data is invalid and cannot be decoded: {exception.Message}");
+			bitmap = DirectBitmap.Empty;
+			return false;
+		}
 		if (buffer.Length == 0)
+		{
+			bitmap = DirectBitmap.Empty;
+			return false;
+		}
+		int depth = texture.GetDepth();
+		if (!TryGetCompleteImageSize(texture.DataSize, depth, out int imageSize))
 		{
 			bitmap = DirectBitmap.Empty;
 			return false;
@@ -126,8 +179,8 @@ public static class TextureConverter
 			GraphicsFormat = (GraphicsFormat)texture.Format,
 			Width = texture.Width,
 			Height = texture.GetHeight(),
-			Depth = texture.GetDepth(),
-			ImageSize = texture.GetCompleteImageSize(),
+			Depth = depth,
+			ImageSize = imageSize,
 			Version = texture.Collection.Version,
 		};
 
@@ -138,12 +191,37 @@ public static class TextureConverter
 
 		bitmap.FlipY();// Maybe not needed?
 
+		if (texture.Has_UsageMode() && texture.UsageModeE == TextureUsageMode.NormalmapDXT5nm)
+		{
+			UnpackNormal(bitmap);
+		}
+
 		return true;
 	}
 
 	public static bool TryConvertToBitmap(ITexture2D texture, out DirectBitmap bitmap)
 	{
-		byte[] buffer = texture.GetImageData();
+		int imageDataLength = texture.ImageDataLength;
+		if (texture.Collection.Platform == IO.Files.BuildTarget.Xbox360
+			&& RequiresXbox360ByteSwap(texture.Format_C28E)
+			&& (imageDataLength & 1) != 0)
+		{
+			Logger.Log(LogType.Error, LogCategory.Export, $"Texture image data length {imageDataLength} is not aligned for Xbox 360 byte swapping.");
+			bitmap = DirectBitmap.Empty;
+			return false;
+		}
+
+		byte[] buffer;
+		try
+		{
+			buffer = texture.GetImageData();
+		}
+		catch (Exception exception) when (exception is InvalidDataException or EndOfStreamException or ArgumentException or OverflowException)
+		{
+			Logger.Log(LogType.Error, LogCategory.Export, $"Texture image data is invalid and cannot be decoded: {exception.Message}");
+			bitmap = DirectBitmap.Empty;
+			return false;
+		}
 		if (buffer.Length == 0)
 		{
 			bitmap = DirectBitmap.Empty;
@@ -177,6 +255,66 @@ public static class TextureConverter
 			UnpackNormal(bitmap);
 		}
 
+		return true;
+	}
+
+	private static bool RequiresXbox360ByteSwap(TextureFormat format) => format is
+		TextureFormat.ARGB4444 or
+		TextureFormat.RGB565 or
+		TextureFormat.DXT1 or
+		TextureFormat.DXT1Crunched or
+		TextureFormat.DXT3 or
+		TextureFormat.DXT5 or
+		TextureFormat.DXT5Crunched;
+
+	private static bool TryGetCompleteImageSize(ITexture2DArray texture, out int imageSize)
+	{
+		ulong depth = texture.Depth > 1 ? (uint)texture.Depth : 1;
+		return TryGetCompleteImageSize(texture.DataSize, depth, out imageSize);
+	}
+
+	private static bool TryGetCompleteImageSize(ITexture3D texture, out int imageSize)
+	{
+		if (texture.Has_CompleteImageSize_UInt32())
+		{
+			return TryGetCompleteImageSize(texture.CompleteImageSize_UInt32, 1, out imageSize);
+		}
+
+		imageSize = texture.CompleteImageSize_Int32;
+		if (imageSize < 0)
+		{
+			Logger.Log(LogType.Error, LogCategory.Export, $"Texture complete image size {imageSize} is negative.");
+			imageSize = 0;
+			return false;
+		}
+
+		return true;
+	}
+
+	private static bool TryGetCompleteImageSize(uint dataSize, int depth, out int imageSize)
+	{
+		ulong layerCount = depth > 0 ? (uint)depth : 1;
+		return TryGetCompleteImageSize(dataSize, layerCount, out imageSize);
+	}
+
+	private static bool TryGetCompleteImageSize(ulong dataSize, ulong layerCount, out int imageSize)
+	{
+		if (layerCount == 0 || dataSize % layerCount != 0)
+		{
+			Logger.Log(LogType.Error, LogCategory.Export, $"Texture data size {dataSize} is not evenly divisible by its layer count {layerCount}.");
+			imageSize = 0;
+			return false;
+		}
+
+		ulong completeImageSize = dataSize / layerCount;
+		if (completeImageSize > int.MaxValue)
+		{
+			Logger.Log(LogType.Error, LogCategory.Export, $"Texture complete image size {completeImageSize} exceeds the supported maximum {int.MaxValue}.");
+			imageSize = 0;
+			return false;
+		}
+
+		imageSize = (int)completeImageSize;
 		return true;
 	}
 
@@ -214,7 +352,21 @@ public static class TextureConverter
 			TextureFormat.RG32_SIGNED => TryConvertToBitmap<ColorRG<short>, short>(options, data, out bitmap),
 			TextureFormat.RGB48_SIGNED => TryConvertToBitmap<ColorRGB<short>, short>(options, data, out bitmap),
 			TextureFormat.RGBA64_SIGNED => TryConvertToBitmap<ColorRGBA<short>, short>(options, data, out bitmap),
-			_ => TryConvertToBitmap<ColorRGBA<byte>, byte>(options, data, out bitmap),
+			TextureFormat.ASTC_RGB_4x4 or TextureFormat.ASTC_RGBA_4x4 or TextureFormat.ASTC_HDR_4x4 or
+			TextureFormat.ASTC_RGB_5x5 or TextureFormat.ASTC_RGBA_5x5 or TextureFormat.ASTC_HDR_5x5 or
+			TextureFormat.ASTC_RGB_6x6 or TextureFormat.ASTC_RGBA_6x6 or TextureFormat.ASTC_HDR_6x6 or
+			TextureFormat.ASTC_RGB_8x8 or TextureFormat.ASTC_RGBA_8x8 or TextureFormat.ASTC_HDR_8x8 or
+			TextureFormat.ASTC_RGB_10x10 or TextureFormat.ASTC_RGBA_10x10 or TextureFormat.ASTC_HDR_10x10 or
+			TextureFormat.ASTC_RGB_12x12 or TextureFormat.ASTC_RGBA_12x12 or TextureFormat.ASTC_HDR_12x12 or
+			TextureFormat.ATC_RGB4 or TextureFormat.ATC_RGBA8 or
+			TextureFormat.BC4 or TextureFormat.BC5 or TextureFormat.BC6H or TextureFormat.BC7 or
+			TextureFormat.DXT1 or TextureFormat.DXT1Crunched or TextureFormat.DXT3 or TextureFormat.DXT5 or TextureFormat.DXT5Crunched or
+			TextureFormat.ETC_RGB4 or TextureFormat.ETC_RGB4_3DS or TextureFormat.ETC_RGB4Crunched or
+			TextureFormat.EAC_R or TextureFormat.EAC_R_SIGNED or TextureFormat.EAC_RG or TextureFormat.EAC_RG_SIGNED or
+			TextureFormat.ETC2_RGB or TextureFormat.ETC2_RGBA1 or TextureFormat.ETC2_RGBA8 or TextureFormat.ETC_RGBA8_3DS or TextureFormat.ETC2_RGBA8Crunched or
+			TextureFormat.PVRTC_RGB2 or TextureFormat.PVRTC_RGBA2 or TextureFormat.PVRTC_RGB4 or TextureFormat.PVRTC_RGBA4 or
+			TextureFormat.YUY2 => TryConvertToBitmap<ColorRGBA<byte>, byte>(options, data, out bitmap),
+			_ => RejectUnsupportedFormat(options.TextureFormat, out bitmap),
 		}
 		: options.GraphicsFormat switch
 		{
@@ -232,7 +384,8 @@ public static class TextureConverter
 			return false;
 		}
 
-		if (1L * options.Width * options.Height * options.Depth * Unsafe.SizeOf<TColor>() > int.MaxValue)
+		long maximumWidth = System.Array.MaxLength / (long)Unsafe.SizeOf<TColor>() / options.Height / options.Depth;
+		if (options.Width > maximumWidth)
 		{
 			Logger.Log(LogType.Error, LogCategory.Export, $"Texture size is too large. Width: {options.Width}, Height: {options.Height}, Depth: {options.Depth}.");
 			bitmap = DirectBitmap.Empty;
@@ -256,7 +409,7 @@ public static class TextureConverter
 		}
 		else
 		{
-			if (data.Length == options.ImageSize)
+			if (options.IsTexture3D && data.Length == options.ImageSize)
 			{
 				// This can happen for Texture3D
 				// For mips, all 3 dimensions get halved with each mip level, unlike Texture2DArray.
@@ -281,10 +434,23 @@ public static class TextureConverter
 		int inputOffset = 0;
 		for (int i = 0; i < options.Depth; i++)
 		{
-			ReadOnlySpan<byte> inputSpan = uncompressedSpan.Slice(inputOffset, int.Max(uncompressedSpan.Length - inputOffset, bytesPerLayer));
+			int remainingBytes = uncompressedSpan.Length - inputOffset;
+			int inputLength = bytesPerLayer > 0 ? int.Min(remainingBytes, bytesPerLayer) : remainingBytes;
+			ReadOnlySpan<byte> inputSpan = uncompressedSpan.Slice(inputOffset, inputLength);
 			Span<byte> outputSpan = bitmap.Bits.Slice(i * outputSize, outputSize);
 
-			int bytesRead = DecodeTexture<TColor, TChannelValue>(options, inputSpan, outputSpan);
+			int bytesRead;
+			try
+			{
+				bytesRead = DecodeTexture<TColor, TChannelValue>(options, inputSpan, outputSpan);
+			}
+			catch (Exception exception) when (exception is ArgumentException or IndexOutOfRangeException)
+			{
+				Logger.Log(LogType.Error, LogCategory.Export, $"Texture data is truncated or invalid for {options.Width}x{options.Height} {options.TextureFormat}/{options.GraphicsFormat} texture data.");
+				bitmap = DirectBitmap.Empty;
+				return false;
+			}
+
 			if (bytesRead < 0)
 			{
 				bitmap = DirectBitmap.Empty;
@@ -513,6 +679,13 @@ public static class TextureConverter
 	{
 		Logger.Log(LogType.Error, LogCategory.Export, $"Unsupported texture format '{textureFormat}'");
 		return -1;
+	}
+
+	private static bool RejectUnsupportedFormat(TextureFormat textureFormat, out DirectBitmap bitmap)
+	{
+		WarnAboutUnsupportedFormat(textureFormat);
+		bitmap = DirectBitmap.Empty;
+		return false;
 	}
 
 	private static int WarnAboutUnsupportedFormat(GraphicsFormat graphicsFormat)

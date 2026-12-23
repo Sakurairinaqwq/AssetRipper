@@ -22,6 +22,20 @@ public readonly struct TypeTreeNodeStruct : IReadOnlyList<TypeTreeNodeStruct>, I
 		}
 	}
 
+	private static readonly Lazy<Dictionary<int, TpkClassInformation>> TypeTreeClassInformationById = new(CreateTypeTreeClassInformationLookup);
+
+	private static Dictionary<int, TpkClassInformation> CreateTypeTreeClassInformationLookup()
+	{
+		TpkTypeTreeBlob blob = TypeTreeBlob;
+		Dictionary<int, TpkClassInformation> result = new(blob.ClassInformation.Count);
+		foreach (TpkClassInformation classInformation in blob.ClassInformation)
+		{
+			// Preserve the first match, as the previous linear lookup did.
+			result.TryAdd(classInformation.ID, classInformation);
+		}
+		return result;
+	}
+
 	public string TypeName { get; }
 	public string Name { get; }
 	public int Version { get; }
@@ -206,6 +220,30 @@ public readonly struct TypeTreeNodeStruct : IReadOnlyList<TypeTreeNodeStruct>, I
 		}
 	}
 
+	/// <summary>
+	/// Gets the unqualified target type for an engine object pointer when the TypeTree identifies one.
+	/// User script targets are marked with '$' and intentionally return null because their namespace and
+	/// declaration are not reliably available from this node alone.
+	/// </summary>
+	public string? PPtrTargetTypeName
+	{
+		get
+		{
+			if (!IsPPtr)
+			{
+				return null;
+			}
+
+			ReadOnlySpan<char> targetTypeName = TypeName.AsSpan("PPtr<".Length, TypeName.Length - "PPtr<".Length - 1);
+			if (targetTypeName.IsEmpty || targetTypeName.Contains('$'))
+			{
+				return null;
+			}
+
+			return targetTypeName.ToString();
+		}
+	}
+
 	public TypeTreeNodeStruct(string typeName, string name, int version, TransferMetaFlags metaFlags, TypeTreeNodeStruct[] subNodes)
 	{
 		TypeName = typeName;
@@ -247,17 +285,17 @@ public readonly struct TypeTreeNodeStruct : IReadOnlyList<TypeTreeNodeStruct>, I
 		}
 		else
 		{
-			rootNode = FromNodeList(nodes, 0);
+			BuildChildLinks(nodes, out int[] firstChildByNode, out int[] nextSiblingByNode, out int[] subNodeCounts);
+			rootNode = FromNodeList(nodes, firstChildByNode, nextSiblingByNode, subNodeCounts, 0);
 			return true;
 		}
 	}
 
 	public static bool TryMakeFromTpk(ClassIDType classID, UnityVersion version, out TypeTreeNodeStruct releaseTree, out TypeTreeNodeStruct editorTree)
 	{
-		TpkTypeTreeBlob blob = TypeTreeBlob;
-		TpkClassInformation? classInformation = blob.ClassInformation.FirstOrDefault(c => c.ID == (int)classID);
-		if (classInformation is not null)
+		if (TypeTreeClassInformationById.Value.TryGetValue((int)classID, out TpkClassInformation? classInformation))
 		{
+			TpkTypeTreeBlob blob = TypeTreeBlob;
 			TpkUnityClass @class = GetItemForVersion(classInformation.Classes, version);
 			releaseTree = FromTpkNode(blob.NodeBuffer[@class.ReleaseRootNode], blob.StringBuffer, blob.NodeBuffer);
 			editorTree = FromTpkNode(blob.NodeBuffer[@class.EditorRootNode], blob.StringBuffer, blob.NodeBuffer);
@@ -279,49 +317,65 @@ public readonly struct TypeTreeNodeStruct : IReadOnlyList<TypeTreeNodeStruct>, I
 		return new(node, subNodes, stringBuffer);
 	}
 
-	private static TypeTreeNodeStruct FromNodeList(List<TypeTreeNode> list, int index)
+	private static void BuildChildLinks(
+		List<TypeTreeNode> list,
+		out int[] firstChildByNode,
+		out int[] nextSiblingByNode,
+		out int[] subNodeCounts)
 	{
-		TypeTreeNode node = list[index];
-		int level = node.Level;
-		if (index + 1 == list.Count || list[index + 1].Level <= level)
+		firstChildByNode = new int[list.Count];
+		Array.Fill(firstChildByNode, -1);
+		nextSiblingByNode = new int[list.Count];
+		Array.Fill(nextSiblingByNode, -1);
+		subNodeCounts = new int[list.Count];
+
+		Span<int> activePath = stackalloc int[byte.MaxValue + 1];
+		int activePathLength = 0;
+		for (int index = 0; index < list.Count; index++)
 		{
-			//Has no sub nodes
+			int level = list[index].Level;
+			while (activePathLength > 0 && list[activePath[activePathLength - 1]].Level >= level)
+			{
+				activePathLength--;
+			}
+
+			if (activePathLength > 0)
+			{
+				int parentIndex = activePath[activePathLength - 1];
+				if (list[parentIndex].Level + 1 == level)
+				{
+					nextSiblingByNode[index] = firstChildByNode[parentIndex];
+					firstChildByNode[parentIndex] = index;
+					subNodeCounts[parentIndex]++;
+				}
+			}
+
+			activePath[activePathLength++] = index;
+		}
+	}
+
+	private static TypeTreeNodeStruct FromNodeList(
+		List<TypeTreeNode> list,
+		int[] firstChildByNode,
+		int[] nextSiblingByNode,
+		int[] subNodeCounts,
+		int nodeIndex)
+	{
+		TypeTreeNode node = list[nodeIndex];
+		int subNodeCount = subNodeCounts[nodeIndex];
+		if (subNodeCount == 0)
+		{
 			return new TypeTreeNodeStruct(node, []);
 		}
-		else
+
+		TypeTreeNodeStruct[] subNodes = new TypeTreeNodeStruct[subNodeCount];
+		int childNodeIndex = firstChildByNode[nodeIndex];
+		for (int subNodeIndex = subNodeCount - 1; subNodeIndex >= 0; subNodeIndex--)
 		{
-			Debug.Assert(list[index + 1].Level == level + 1);
-			int subNodeCount = 0;
-			for (int i = index + 1; i < list.Count; i++)
-			{
-				int subNodeLevel = list[i].Level;
-				if (subNodeLevel == level + 1)
-				{
-					subNodeCount++;
-				}
-				else if (subNodeLevel <= level)
-				{
-					break;
-				}
-			}
-			TypeTreeNodeStruct[] subNodes = new TypeTreeNodeStruct[subNodeCount];
-			int subNodeIndex = 0;
-			for (int i = index + 1; i < list.Count; i++)
-			{
-				int subNodeLevel = list[i].Level;
-				if (subNodeLevel == level + 1)
-				{
-					subNodes[subNodeIndex] = FromNodeList(list, i);
-					subNodeIndex++;
-				}
-				else if (subNodeLevel <= level)
-				{
-					break;
-				}
-			}
-			Debug.Assert(subNodeIndex == subNodeCount);
-			return new TypeTreeNodeStruct(node, subNodes);
+			subNodes[subNodeIndex] = FromNodeList(list, firstChildByNode, nextSiblingByNode, subNodeCounts, childNodeIndex);
+			childNodeIndex = nextSiblingByNode[childNodeIndex];
 		}
+		return new TypeTreeNodeStruct(node, subNodes);
 	}
 
 	public static TypeTreeNodeStruct FromSerializableType(SerializableType type)
@@ -445,10 +499,33 @@ public readonly struct TypeTreeNodeStruct : IReadOnlyList<TypeTreeNodeStruct>, I
 					return new("Array", field.Name, 0, metaFlag, [sizeNode, dataNode]);
 				}
 			case 2:
-				throw new NotImplementedException("Array depth 2 is not implemented.");
+				{
+					TypeTreeNodeStruct innerArray = FromSerializableTypeArray(field.Type, "data", field.Align, out anyChildUsesAlignBytes);
+					anyChildUsesAlignBytes |= field.Align;
+					TransferMetaFlags metaFlag = field.Align ? TransferMetaFlags.AlignBytes : TransferMetaFlags.NoTransferFlags;
+					if (anyChildUsesAlignBytes)
+					{
+						metaFlag |= TransferMetaFlags.AnyChildUsesAlignBytes;
+					}
+					TypeTreeNodeStruct sizeNode = new("int", "size", 1, TransferMetaFlags.NoTransferFlags, []);
+					return new("Array", field.Name, 0, metaFlag, [sizeNode, innerArray]);
+				}
 			default:
 				throw new NotSupportedException($"Array depth {field.ArrayDepth} is not supported.");
 		}
+	}
+
+	private static TypeTreeNodeStruct FromSerializableTypeArray(SerializableType type, string name, bool align, out bool anyChildUsesAlignBytes)
+	{
+		TypeTreeNodeStruct dataNode = FromSerializableType(type, "data", align, out anyChildUsesAlignBytes);
+		anyChildUsesAlignBytes |= align;
+		TransferMetaFlags metaFlag = align ? TransferMetaFlags.AlignBytes : TransferMetaFlags.NoTransferFlags;
+		if (anyChildUsesAlignBytes)
+		{
+			metaFlag |= TransferMetaFlags.AnyChildUsesAlignBytes;
+		}
+		TypeTreeNodeStruct sizeNode = new("int", "size", 1, TransferMetaFlags.NoTransferFlags, []);
+		return new("Array", name, 0, metaFlag, [sizeNode, dataNode]);
 	}
 
 	public IEnumerator<TypeTreeNodeStruct> GetEnumerator() => SubNodes.GetEnumerator();

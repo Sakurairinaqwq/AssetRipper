@@ -25,8 +25,15 @@ internal class DefaultYamlWalkerTests
 
 		{
 			string yamlActual = GenerateYaml(new DefaultYamlWalker(), asset);
-			await Assert.That(yamlActual).IsEqualTo(yamlExpected);
+			await AssertYamlEqual(yamlActual, yamlExpected);
 		}
+	}
+
+	private static async Task AssertYamlEqual(string actual, string expected)
+	{
+		await Assert.That(NormalizeLineEndings(actual)).IsEqualTo(NormalizeLineEndings(expected));
+
+		static string NormalizeLineEndings(string value) => value.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
 	}
 
 	private static string GenerateYaml(YamlWalker yamlWalker, IUnityObjectBase asset)
@@ -92,8 +99,8 @@ internal class DefaultYamlWalkerTests
 			  m_Enabled: 0
 			  m_EditorHideFlags: 0
 			  m_Script: {m_FileID: 0, m_PathID: 0}
-			  m_Name:
-			  m_EditorClassIdentifier:
+			  m_Name: ''
+			  m_EditorClassIdentifier: ''
 			  firstSubMesh: 0
 			  subMeshCount: 0
 
@@ -101,7 +108,7 @@ internal class DefaultYamlWalkerTests
 		MonoBehaviour_5 monoBehaviour = AssetCreator.CreateUnsafe<MonoBehaviour_5>();
 		monoBehaviour.Structure = new StaticBatchInfo();
 		string yamlActual = GenerateYaml(new DefaultYamlWalker(), monoBehaviour);
-		await Assert.That(yamlActual).IsEqualTo(yamlExpected);
+		await AssertYamlEqual(yamlActual, yamlExpected);
 	}
 
 	[Test]
@@ -119,8 +126,8 @@ internal class DefaultYamlWalkerTests
 			  m_Enabled: 0
 			  m_EditorHideFlags: 0
 			  m_Script: {m_FileID: 0, m_PathID: 0}
-			  m_Name:
-			  m_EditorClassIdentifier:
+			  m_Name: ''
+			  m_EditorClassIdentifier: ''
 			  firstSubMesh: 0
 			  subMeshCount: 0
 			--- !u!0 &2
@@ -132,8 +139,8 @@ internal class DefaultYamlWalkerTests
 			  m_Enabled: 0
 			  m_EditorHideFlags: 0
 			  m_Script: {m_FileID: 0, m_PathID: 0}
-			  m_Name:
-			  m_EditorClassIdentifier:
+			  m_Name: ''
+			  m_EditorClassIdentifier: ''
 			  firstSubMesh: 0
 			  subMeshCount: 0
 
@@ -141,7 +148,7 @@ internal class DefaultYamlWalkerTests
 		MonoBehaviour_5 monoBehaviour = AssetCreator.CreateUnsafe<MonoBehaviour_5>();
 		monoBehaviour.Structure = new StaticBatchInfo();
 		string yamlActual = GenerateYaml(new DefaultYamlWalker(), [(monoBehaviour, 1), (monoBehaviour, 2)]);
-		await Assert.That(yamlActual).IsEqualTo(yamlExpected);
+		await AssertYamlEqual(yamlActual, yamlExpected);
 	}
 
 	[Test]
@@ -156,7 +163,7 @@ internal class DefaultYamlWalkerTests
 			  m_ObjectHideFlags: 0
 			  m_PrefabParentObject: {m_FileID: 0, m_PathID: 0}
 			  m_PrefabInternal: {m_FileID: 0, m_PathID: 0}
-			  m_Name:
+			  m_Name: ''
 			  m_Shader: {m_FileID: 0, m_PathID: 0}
 			  m_SavedProperties:
 			    serializedVersion: 2
@@ -166,8 +173,8 @@ internal class DefaultYamlWalkerTests
 			          name: _MainTex
 			        second:
 			          m_Texture: {m_FileID: 0, m_PathID: 0}
-			          m_Scale: {x: 1, y: 1}
-			          m_Offset: {x: 0, y: 0}
+			          m_Scale: {x: 1, 'y': 1}
+			          m_Offset: {x: 0, 'y': 0}
 			    m_Floats: {}
 			    m_Colors:
 			      data:
@@ -194,7 +201,7 @@ internal class DefaultYamlWalkerTests
 		}
 
 		string yamlActual = GenerateYaml(new DefaultYamlWalker().WithUnityVersion(new UnityVersion(3, 5, 6)), material);
-		await Assert.That(yamlActual).IsEqualTo(yamlExpected);
+		await AssertYamlEqual(yamlActual, yamlExpected);
 	}
 
 	[Test]
@@ -209,9 +216,9 @@ internal class DefaultYamlWalkerTests
 			  m_ObjectHideFlags: 0
 			  m_PrefabParentObject: {m_FileID: 0, m_PathID: 0}
 			  m_PrefabInternal: {m_FileID: 0, m_PathID: 0}
-			  m_Name:
+			  m_Name: ''
 			  m_Shader: {m_FileID: 0, m_PathID: 0}
-			  m_ShaderKeywords:
+			  m_ShaderKeywords: ''
 			  m_LightmapFlags: 0
 			  m_CustomRenderQueue: 0
 			  stringTagMap: {}
@@ -223,8 +230,8 @@ internal class DefaultYamlWalkerTests
 			          name: _MainTex
 			        second:
 			          m_Texture: {m_FileID: 0, m_PathID: 0}
-			          m_Scale: {x: 1, y: 1}
-			          m_Offset: {x: 0, y: 0}
+			          m_Scale: {x: 1, 'y': 1}
+			          m_Offset: {x: 0, 'y': 0}
 			    m_Floats: {}
 			    m_Colors:
 			      data:
@@ -251,7 +258,7 @@ internal class DefaultYamlWalkerTests
 		}
 
 		string yamlActual = GenerateYaml(new DefaultYamlWalker().WithUnityVersion(new UnityVersion(5, 3, 8)), material);
-		await Assert.That(yamlActual).IsEqualTo(yamlExpected);
+		await AssertYamlEqual(yamlActual, yamlExpected);
 	}
 
 	[Test]
@@ -266,9 +273,9 @@ internal class DefaultYamlWalkerTests
 			  m_ObjectHideFlags: 0
 			  m_PrefabParentObject: {m_FileID: 0, m_PathID: 0}
 			  m_PrefabInternal: {m_FileID: 0, m_PathID: 0}
-			  m_Name:
+			  m_Name: ''
 			  m_Shader: {m_FileID: 0, m_PathID: 0}
-			  m_ShaderKeywords:
+			  m_ShaderKeywords: ''
 			  m_LightmapFlags: 0
 			  m_CustomRenderQueue: 0
 			  stringTagMap: {}
@@ -279,8 +286,8 @@ internal class DefaultYamlWalkerTests
 			        name: _MainTex
 			      second:
 			        m_Texture: {m_FileID: 0, m_PathID: 0}
-			        m_Scale: {x: 1, y: 1}
-			        m_Offset: {x: 0, y: 0}
+			        m_Scale: {x: 1, 'y': 1}
+			        m_Offset: {x: 0, 'y': 0}
 			    m_Floats: {}
 			    m_Colors:
 			    - first:
@@ -306,7 +313,7 @@ internal class DefaultYamlWalkerTests
 		}
 
 		string yamlActual = GenerateYaml(new DefaultYamlWalker().WithUnityVersion(new UnityVersion(5, 4)), material);
-		await Assert.That(yamlActual).IsEqualTo(yamlExpected);
+		await AssertYamlEqual(yamlActual, yamlExpected);
 	}
 
 	[Test]
@@ -350,6 +357,6 @@ internal class DefaultYamlWalkerTests
 		director.ExposedReferences_C320.References_Editor.AddNew().Key = "ec546beecf692a4419584c0b9cc42a29";
 
 		string yamlActual = GenerateYaml(new DefaultYamlWalker().WithUnityVersion(new UnityVersion(2019)), director);
-		await Assert.That(yamlActual).IsEqualTo(yamlExpected);
+		await AssertYamlEqual(yamlActual, yamlExpected);
 	}
 }

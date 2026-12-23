@@ -17,7 +17,7 @@ public sealed class SerializedType : SerializedTypeBase, IEquatable<SerializedTy
 
 	private protected override void ReadTypeDependencies(SerializedReader reader)
 	{
-		TypeDependencies = reader.ReadInt32Array();
+		TypeDependencies = reader.ReadTypeDependencyArray();
 	}
 
 	private protected override void WriteTypeDependencies(SerializedWriter writer)

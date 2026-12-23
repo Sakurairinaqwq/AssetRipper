@@ -31,9 +31,9 @@ public sealed class SerializedTypeReference : SerializedTypeBase, IEquatable<Ser
 
 	private protected override void ReadTypeDependencies(SerializedReader reader)
 	{
-		ClassName = reader.ReadStringZeroTerm();
-		Namespace = reader.ReadStringZeroTerm();
-		AsmName = reader.ReadStringZeroTerm();
+		ClassName = reader.ReadStringZeroTermWithinMetadata();
+		Namespace = reader.ReadStringZeroTermWithinMetadata();
+		AsmName = reader.ReadStringZeroTermWithinMetadata();
 	}
 
 	private protected override void WriteTypeDependencies(SerializedWriter writer)

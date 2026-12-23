@@ -32,14 +32,23 @@ internal sealed class RandomAccessStream : Stream
 	public override long Position
 	{
 		get => position - BaseOffset;
-		set => position = value + BaseOffset;
+		set
+		{
+			ArgumentOutOfRangeException.ThrowIfNegative(value);
+			if (value > long.MaxValue - BaseOffset)
+			{
+				throw new ArgumentOutOfRangeException(nameof(value), "The requested position exceeds the supported range.");
+			}
+			position = value + BaseOffset;
+		}
 	}
 
 	public RandomAccessStream(FileStream parent, long offset, long length)
 	{
-		if (parent.Length < offset + length)
+		ArgumentNullException.ThrowIfNull(parent);
+		if (offset < 0 || length < 0 || offset > parent.Length || length > parent.Length - offset)
 		{
-			throw new ArgumentException("The parent stream is not long enough for the given offset and length.");
+			throw new ArgumentOutOfRangeException(nameof(offset), "The parent stream is not long enough for the given offset and length.");
 		}
 		Parent = parent;
 		Handle = parent.SafeFileHandle;
@@ -86,18 +95,20 @@ internal sealed class RandomAccessStream : Stream
 
 	public override long Seek(long offset, SeekOrigin origin)
 	{
-		switch (origin)
+		long originPosition = origin switch
 		{
-			case SeekOrigin.Current:
-				Position += offset;
-				break;
-			case SeekOrigin.Begin:
-				Position = offset;
-				break;
-			case SeekOrigin.End:
-				position = (Length + offset) + BaseOffset;
-				break;
+			SeekOrigin.Begin => 0,
+			SeekOrigin.Current => Position,
+			SeekOrigin.End => Length,
+			_ => throw new ArgumentException("Invalid seek origin.", nameof(origin)),
+		};
+
+		if (offset < -originPosition || offset > long.MaxValue - originPosition)
+		{
+			throw new ArgumentOutOfRangeException(nameof(offset), "The requested position exceeds the supported range.");
 		}
+
+		Position = originPosition + offset;
 		return Position;
 	}
 

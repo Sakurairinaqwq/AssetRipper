@@ -12,7 +12,7 @@ public static class Texture2DArrayExtensions
 		}
 		else if (texture.Has_StreamData() && texture.StreamData.IsSet())
 		{
-			return texture.StreamData.GetContent(texture.Collection);
+			return texture.StreamData.GetContent(texture.Collection) ?? [];
 		}
 		else
 		{
@@ -38,6 +38,13 @@ public static class Texture2DArrayExtensions
 
 	public static int GetCompleteImageSize(this ITexture2DArray texture)
 	{
-		return (int)texture.DataSize / (texture.Depth > 1 ? texture.Depth : 1);
+		ulong layerCount = texture.Depth > 1 ? (uint)texture.Depth : 1u;
+		if (texture.DataSize % layerCount != 0)
+		{
+			return 0;
+		}
+
+		ulong imageSize = texture.DataSize / layerCount;
+		return imageSize <= int.MaxValue ? (int)imageSize : 0;
 	}
 }

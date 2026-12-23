@@ -69,6 +69,11 @@ public abstract class ExportCollection : IExportCollection
 
 	protected string GetUniqueFileName(IUnityObjectBase asset, string dirPath, FileSystem fileSystem)
 	{
+		return GetUniqueFileName(dirPath, GetFileName(asset), fileSystem);
+	}
+
+	protected string GetFileName(IUnityObjectBase asset)
+	{
 		string fileName = asset.GetBestName();
 		fileName = FileSystem.RemoveCloneSuffixes(fileName);
 		fileName = FileSystem.RemoveInstanceSuffixes(fileName);
@@ -83,12 +88,67 @@ public abstract class ExportCollection : IExportCollection
 		}
 
 		fileName = $"{fileName}.{GetExportExtension(asset)}";
-		return GetUniqueFileName(dirPath, fileName, fileSystem);
+		return fileName;
 	}
 
 	protected static string GetUniqueFileName(string directoryPath, string fileName, FileSystem fileSystem)
 	{
 		return fileSystem.GetUniqueName(directoryPath, fileName, FileSystem.MaxFileNameLength - MetaExtension.Length);
+	}
+
+	protected internal static string GetUniqueFileNameCandidate(string fileName, int maxNameLength, int suffix)
+	{
+		ArgumentOutOfRangeException.ThrowIfNegative(maxNameLength);
+		if (suffix < 0 && Encoding.UTF8.GetByteCount(fileName) <= maxNameLength)
+		{
+			return fileName;
+		}
+
+		string extension = Path.GetExtension(fileName);
+		string collisionName = Path.GetFileNameWithoutExtension(fileName);
+		string suffixText = suffix < 0 ? string.Empty : $"_{suffix}";
+		int suffixByteCount = Encoding.UTF8.GetByteCount(suffixText);
+		if (suffixByteCount > maxNameLength)
+		{
+			throw new IOException($"The suffix '{suffixText}' exceeds the maximum file name length.");
+		}
+
+		int extensionBudget = maxNameLength - suffixByteCount;
+		int extensionByteCount = Encoding.UTF8.GetByteCount(extension);
+		if (extensionByteCount > extensionBudget)
+		{
+			extension = TruncateToUtf8ByteLength(extension, extensionBudget);
+			extensionByteCount = Encoding.UTF8.GetByteCount(extension);
+		}
+
+		int collisionNameBudget = maxNameLength - suffixByteCount - extensionByteCount;
+		collisionName = TruncateToUtf8ByteLength(collisionName, collisionNameBudget);
+		return $"{collisionName}{suffixText}{extension}";
+	}
+
+	private static string TruncateToUtf8ByteLength(string value, int maxLength)
+	{
+		if (maxLength <= 0)
+		{
+			return string.Empty;
+		}
+		if (Encoding.UTF8.GetByteCount(value) <= maxLength)
+		{
+			return value;
+		}
+
+		StringBuilder result = new();
+		int byteCount = 0;
+		foreach (Rune rune in value.EnumerateRunes())
+		{
+			if (byteCount + rune.Utf8SequenceLength > maxLength)
+			{
+				break;
+			}
+			result.Append(rune.ToString());
+			byteCount += rune.Utf8SequenceLength;
+		}
+		return result.ToString();
 	}
 
 	protected virtual string GetExportExtension(IUnityObjectBase asset)

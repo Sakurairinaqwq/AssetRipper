@@ -48,7 +48,7 @@ public class EngineAssetsExporter : IAssetExporter
 			index = blob.Data.Count - 1;
 			for (int i = 1; i < blob.Data.Count; i++)
 			{
-				if (version <= blob.Data[i].Key)
+				if (version < blob.Data[i].Key)
 				{
 					index = i - 1;
 					break;

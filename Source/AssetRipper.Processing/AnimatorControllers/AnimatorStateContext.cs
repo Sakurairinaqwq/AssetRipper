@@ -30,7 +30,8 @@ internal sealed class AnimatorStateContext
 		StateMachineConstant = stateMachineConstant;
 		LayerIndex = layerIndex;
 
-		DefaultStateIndex = stateMachineConstant.DefaultState != uint.MaxValue ? (int)stateMachineConstant.DefaultState : 0;
+		uint defaultState = stateMachineConstant.DefaultState;
+		DefaultStateIndex = defaultState < (uint)stateMachineConstant.StateConstantArray.Count ? (int)defaultState : 0;
 
 		IndexedStates = new StateData[stateMachineConstant.StateConstantArray.Count];
 		stateMachinePathNamesAndIDs = new();
@@ -120,7 +121,9 @@ internal sealed class AnimatorStateContext
 	public string GetStateMachinePath(int stateIndex)
 	{
 		uint stateMachinePathID = IndexedStates[stateIndex].ParentStateMachineID;
-		return stateMachinePathNamesAndIDs[stateMachinePathID];
+		return stateMachinePathNamesAndIDs.TryGetValue(stateMachinePathID, out string? path)
+			? path
+			: string.Empty;
 	}
 
 	public void AddStateMachineFullPath(string fullPath, uint fullPathID)
@@ -184,9 +187,19 @@ internal sealed class AnimatorStateContext
 
 	private static string MakeStateMachinePath(AssetDictionary<uint, Utf8String> TOS, uint statePathID, string stateName)
 	{
-		string fullPath = TOS[statePathID];
-		string stateMachinePath = fullPath[..(fullPath.Length - stateName.Length - 1)];
-		return stateMachinePath;
+		if (!TOS.TryGetValue(statePathID, out Utf8String? fullPathValue))
+		{
+			return string.Empty;
+		}
+
+		string fullPath = fullPathValue.String;
+		int stateSuffixLength = stateName.Length + 1;
+		if (fullPath.Length < stateSuffixLength)
+		{
+			return string.Empty;
+		}
+
+		return fullPath[..^stateSuffixLength];
 	}
 
 	/// <summary>

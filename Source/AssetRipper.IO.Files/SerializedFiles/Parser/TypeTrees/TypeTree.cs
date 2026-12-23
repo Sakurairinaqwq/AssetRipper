@@ -21,9 +21,13 @@ public sealed partial class TypeTree : IEquatable<TypeTree?>
 			{
 				throw new InvalidDataException($"String buffer size cannot be negative: {stringBufferSize}");
 			}
-			if (blobEnd is long end && reader.BaseStream.Position + 32L * nodesCount + stringBufferSize > end)
+			long end = blobEnd ?? reader.MetadataEnd;
+			long remainingBytes = end - reader.BaseStream.Position;
+			long minimumNodeSize = TypeTreeNode.HasRefTypeHash(reader.Generation) ? 32 : 24;
+			if (end > reader.MetadataEnd || remainingBytes < stringBufferSize
+				|| nodesCount > (remainingBytes - stringBufferSize) / minimumNodeSize)
 			{
-				throw new InvalidDataException("Type tree nodes and strings exceed the declared blob size.");
+				throw new InvalidDataException("Type tree nodes and strings exceed the metadata or declared blob size.");
 			}
 
 			Nodes.Clear();
@@ -77,7 +81,11 @@ public sealed partial class TypeTree : IEquatable<TypeTree?>
 			bool isCustomType = (value & 0x80000000) == 0;
 			if (isCustomType)
 			{
-				return customTypes[value];
+				if (customTypes.TryGetValue(value, out string? typeName))
+				{
+					return typeName;
+				}
+				throw new InvalidDataException($"Type tree string offset {value} is outside the string buffer.");
 			}
 			else
 			{
@@ -88,7 +96,7 @@ public sealed partial class TypeTree : IEquatable<TypeTree?>
 				}
 				else
 				{
-					throw new Exception($"Unsupported asset class type name '{offset}'");
+					throw new InvalidDataException($"Unsupported common type tree string offset {offset}.");
 				}
 			}
 		}
@@ -113,17 +121,34 @@ public sealed partial class TypeTree : IEquatable<TypeTree?>
 		}
 	}
 
-	private static void ReadTreeNode(SerializedReader reader, ICollection<TypeTreeNode> nodes, byte depth)
+	private static void ReadTreeNode(SerializedReader reader, ICollection<TypeTreeNode> nodes, int depth)
 	{
+		if (depth > byte.MaxValue)
+		{
+			throw new InvalidDataException("Type tree depth exceeds the supported limit.");
+		}
+		if (reader.BaseStream.Position >= reader.MetadataEnd)
+		{
+			throw new InvalidDataException("Type tree node exceeds the metadata boundary.");
+		}
+
 		TypeTreeNode node = new TypeTreeNode();
 		node.Read(reader);
-		node.Level = depth;
+		if (reader.BaseStream.Position > reader.MetadataEnd)
+		{
+			throw new InvalidDataException("Type tree node exceeds the metadata boundary.");
+		}
+		node.Level = (byte)depth;
 		nodes.Add(node);
 
-		int childCount = reader.ReadInt32();
+		if (reader.MetadataEnd - reader.BaseStream.Position < sizeof(int))
+		{
+			throw new InvalidDataException("Type tree child count exceeds the metadata boundary.");
+		}
+		int childCount = reader.ReadCount(minimumEntrySize: 26, "type tree child");
 		for (int i = 0; i < childCount; i++)
 		{
-			ReadTreeNode(reader, nodes, (byte)(depth + 1));
+			ReadTreeNode(reader, nodes, depth + 1);
 		}
 	}
 

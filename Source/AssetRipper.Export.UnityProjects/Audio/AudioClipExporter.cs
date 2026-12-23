@@ -21,27 +21,15 @@ public sealed class AudioClipExporter : BinaryAssetExporter
 	{
 		if (asset is IAudioClip audio)
 		{
-			if (!AudioClipDecoder.TryDecode(audio, out byte[]? decodedData, out string? fileExtension, out string? message))
+			if (!AudioClipDecoder.CanDecode(audio, out string? message))
 			{
 				Logger.Warning(LogCategory.Export, message);
+				exportCollection = null;
+				return false;
 			}
-			else if (decodedData.Length == 0)
-			{
-				Logger.Warning(LogCategory.Export, $"Decoded audio data is empty for '{audio.Name}'");
-			}
-			else
-			{
-				if (AudioFormat == AudioExportFormat.PreferWav && fileExtension == "ogg")
-				{
-					exportCollection = new AudioClipExportCollection(this, audio, "wav");
-				}
-				else
-				{
-					exportCollection = new AudioClipExportCollection(this, audio, fileExtension);
-				}
 
-				return true;
-			}
+			exportCollection = new AudioClipExportCollection(this, audio, AudioFormat == AudioExportFormat.PreferWav);
+			return true;
 		}
 
 		exportCollection = null;

@@ -12,8 +12,8 @@ public sealed class BrotliFile : CompressedFile
 	{
 		try
 		{
-			byte[] buffer = ReadBrotli(stream);
-			UncompressedFile = new ResourceFile(buffer, FilePath, Name);
+			using SmartStream uncompressedStream = ReadBrotli(stream);
+			UncompressedFile = new ResourceFile(uncompressedStream, FilePath, Name);
 		}
 		catch (Exception ex)
 		{
@@ -68,12 +68,21 @@ public sealed class BrotliFile : CompressedFile
 		return buffer.SequenceEqual(BrotliSignature);
 	}
 
-	private static byte[] ReadBrotli(Stream stream)
+	private static SmartStream ReadBrotli(Stream stream)
 	{
-		using MemoryStream memoryStream = new MemoryStream();
-		using BrotliStream brotliStream = new BrotliStream(stream, CompressionMode.Decompress);
-		brotliStream.CopyTo(memoryStream);
-		return memoryStream.ToArray();
+		SmartStream output = SmartStream.CreateTemp();
+		try
+		{
+			using BrotliStream brotliStream = new BrotliStream(stream, CompressionMode.Decompress, true);
+			brotliStream.CopyTo(output);
+			output.Position = 0;
+			return output;
+		}
+		catch
+		{
+			output.Dispose();
+			throw;
+		}
 	}
 
 	public override void Write(Stream stream)

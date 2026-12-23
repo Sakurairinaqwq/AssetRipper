@@ -13,7 +13,7 @@ public static class Texture3DExtensions
 		}
 		else if (texture.Has_StreamData() && texture.StreamData.IsSet())
 		{
-			return texture.StreamData.GetContent(texture.Collection);
+			return texture.StreamData.GetContent(texture.Collection) ?? [];
 		}
 		else
 		{
@@ -115,17 +115,13 @@ public static class Texture3DExtensions
 		{
 			return texture.MipCount;
 		}
-		else
+
+		if (!texture.MipMap)
 		{
-			if (texture.MipMap)
-			{
-				int maxSide = Math.Max(texture.Width, texture.Height);
-				return Convert.ToInt32(Math.Log2(maxSide));
-			}
-			else
-			{
-				return 1;
-			}
+			return 1;
 		}
+
+		int maxSide = Math.Max(Math.Max(texture.Width, texture.Height), texture.Depth);
+		return maxSide > 0 ? System.Numerics.BitOperations.Log2((uint)maxSide) + 1 : 0;
 	}
 }

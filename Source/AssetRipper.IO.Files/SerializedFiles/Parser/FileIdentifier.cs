@@ -7,6 +7,13 @@ namespace AssetRipper.IO.Files.SerializedFiles.Parser;
 /// </summary>
 public struct FileIdentifier
 {
+	internal static int GetMinimumSerializedSize(FormatVersion generation)
+	{
+		return (HasAssetPath(generation) ? sizeof(byte) : 0)
+			+ (HasHash(generation) ? 16 + sizeof(int) : 0)
+			+ sizeof(byte);
+	}
+
 	/// <summary>
 	/// 2.1.0 and greater
 	/// </summary>
@@ -25,14 +32,14 @@ public struct FileIdentifier
 	{
 		if (HasAssetPath(reader.Generation))
 		{
-			AssetPath = reader.ReadStringZeroTerm();
+			AssetPath = reader.ReadStringZeroTermWithinMetadata();
 		}
 		if (HasHash(reader.Generation))
 		{
 			Guid = reader.ReadUnityGuid();
 			Type = (AssetType)reader.ReadInt32();
 		}
-		PathNameOrigin = reader.ReadStringZeroTerm();
+		PathNameOrigin = reader.ReadStringZeroTermWithinMetadata();
 		PathName = SpecialFileNames.FixFileIdentifier(PathNameOrigin);
 	}
 

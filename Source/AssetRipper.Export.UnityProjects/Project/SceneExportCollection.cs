@@ -19,15 +19,25 @@ public class SceneExportCollection : ExportCollection, IComparer<IUnityObjectBas
 		Hierarchy = hierarchy;
 		CurrentFile = Hierarchy.Collection;//Have to set it to something.
 
-		int index = 0;
+		// Path IDs are local to the source file. Reserve the originals before
+		// assigning IDs to generated objects or merging multiple source files.
+		HashSet<long> usedIds = [0];
+		List<IUnityObjectBase> pending = [];
 		foreach (IUnityObjectBase asset in Hierarchy.Assets)
 		{
-			long exportID = asset.Collection is SerializedAssetCollection
-				? asset.PathID
-				: asset.Collection.Version.GreaterThanOrEquals(5, 5)
-					? ExportIdHandler.GetPseudoRandomValue64(index++)
-					: ExportIdHandler.GetPseudoRandomValue32(index++);
-			m_exportIDs.Add(asset, exportID);
+			if (asset.Collection is SerializedAssetCollection && usedIds.Add(asset.PathID))
+			{
+				m_exportIDs.Add(asset, asset.PathID);
+			}
+			else
+			{
+				pending.Add(asset);
+			}
+		}
+		int index = 0;
+		foreach (IUnityObjectBase asset in pending)
+		{
+			m_exportIDs.Add(asset, ExportIdHandler.ReserveNextId(asset, usedIds, ref index));
 		}
 
 		componentArray = hierarchy.ExportableAssets.Order(this).ToArray();
@@ -35,7 +45,31 @@ public class SceneExportCollection : ExportCollection, IComparer<IUnityObjectBas
 
 	public override bool Export(IExportContainer container, string projectDirectory, FileSystem fileSystem)
 	{
-		string filePath = fileSystem.Path.Join(projectDirectory, $"{Scene.Path}.{ExportExtension}");
+		string projectRoot = fileSystem.Path.GetFullPath(projectDirectory);
+		if (!TryGetAllowedSceneRoot(Scene.Path, out string? sceneRoot))
+		{
+			Logger.Log(LogType.Warning, LogCategory.Export, $"Scene '{Scene.Name}' has an invalid export path. Skipping");
+			return false;
+		}
+		string normalizedScenePath = Scene.Path.Replace('\\', '/');
+		string filePath = fileSystem.Path.GetFullPath(fileSystem.Path.Join(projectRoot, $"{normalizedScenePath}.{ExportExtension}"));
+		string sceneRootPath = fileSystem.Path.GetFullPath(fileSystem.Path.Join(projectRoot, sceneRoot));
+		if (!IsPathWithinDirectory(fileSystem, sceneRootPath, filePath))
+		{
+			Logger.Log(LogType.Warning, LogCategory.Export, $"Scene '{Scene.Name}' has an export path outside its Unity asset directory. Skipping");
+			return false;
+		}
+		if (fileSystem.Directory.HasReparsePointInPath(projectRoot, filePath)
+			|| fileSystem.Directory.HasReparsePointInPath(projectRoot, $"{filePath}.meta"))
+		{
+			Logger.Log(LogType.Warning, LogCategory.Export, $"Scene '{Scene.Name}' has a reparse point in its output path. Skipping");
+			return false;
+		}
+		if (fileSystem.Directory.Exists(filePath) || fileSystem.Directory.Exists($"{filePath}.meta"))
+		{
+			Logger.Log(LogType.Warning, LogCategory.Export, $"Scene '{Scene.Name}' has a directory at its output path. Skipping");
+			return false;
+		}
 		string folderPath = fileSystem.Path.GetDirectoryName(filePath)!;
 
 		if (IsSceneDuplicate(container))
@@ -46,14 +80,84 @@ public class SceneExportCollection : ExportCollection, IComparer<IUnityObjectBas
 				return false;
 			}
 		}
+		if (HasCaseInsensitiveScenePathCollision(fileSystem, folderPath, filePath))
+		{
+			Logger.Log(LogType.Warning, LogCategory.Export, $"Scene '{Scene.Path}' collides with an existing scene path on a case-insensitive file system. Skipping");
+			return false;
+		}
 
 		fileSystem.Directory.Create(folderPath);
 		return ExportScene(container, folderPath, filePath, Scene.Name, fileSystem);
 	}
 
+	private static bool HasCaseInsensitiveScenePathCollision(FileSystem fileSystem, string folderPath, string filePath)
+	{
+		if (!fileSystem.File.Exists(filePath))
+		{
+			return false;
+		}
+
+		string fileName = fileSystem.Path.GetFileName(filePath);
+		return fileSystem.Directory.GetFiles(folderPath, "*.unity", SearchOption.TopDirectoryOnly)
+			.Any(existingPath => !string.Equals(fileSystem.Path.GetFileName(existingPath), fileName, StringComparison.Ordinal)
+				&& string.Equals(fileSystem.Path.GetFileName(existingPath), fileName, StringComparison.OrdinalIgnoreCase));
+	}
+
+	private static bool TryGetAllowedSceneRoot(string scenePath, [NotNullWhen(true)] out string? sceneRoot)
+	{
+		string normalizedPath = scenePath.Replace('\\', '/');
+		if (normalizedPath.StartsWith('/')
+			|| (normalizedPath.Length >= 2 && char.IsAsciiLetter(normalizedPath[0]) && normalizedPath[1] == ':'))
+		{
+			sceneRoot = null;
+			return false;
+		}
+
+		string[] segments = normalizedPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+		if (segments.Length < 2 || segments.Any(segment => segment is "." or ".."))
+		{
+			sceneRoot = null;
+			return false;
+		}
+
+		if (segments[0].Equals("Assets", StringComparison.Ordinal))
+		{
+			sceneRoot = "Assets";
+			return true;
+		}
+		if (segments[0].Equals("Packages", StringComparison.Ordinal) && segments.Length >= 3)
+		{
+			sceneRoot = "Packages";
+			return true;
+		}
+		if (segments[0].Equals("Library", StringComparison.Ordinal)
+			&& segments[1].Equals("PackageCache", StringComparison.Ordinal))
+		{
+			sceneRoot = "Library/PackageCache";
+			return true;
+		}
+
+		sceneRoot = null;
+		return false;
+	}
+
+	private static bool IsPathWithinDirectory(FileSystem fileSystem, string directory, string path)
+	{
+		string relativePath = fileSystem.Path.GetRelativePath(directory, path);
+		return !fileSystem.Path.IsPathRooted(relativePath)
+			&& relativePath != ".."
+			&& !relativePath.StartsWith("../", StringComparison.Ordinal)
+			&& !relativePath.StartsWith("..\\", StringComparison.Ordinal);
+	}
+
 	protected virtual bool ExportScene(IExportContainer container, string folderPath, string filePath, string sceneName, FileSystem fileSystem)
 	{
-		AssetExporter.Export(container, ExportableAssets, filePath, fileSystem);
+		using AtomicExportFileSet outputs = new(fileSystem, [filePath, $"{filePath}.meta"]);
+		if (!AssetExporter.Export(container, ExportableAssets, filePath, fileSystem))
+		{
+			return false;
+		}
+
 		IDefaultImporter sceneImporter = DefaultImporter.Create(container.File, container.ExportVersion);
 		if (sceneImporter.Has_AssetBundleName_R() && Hierarchy.AssetBundleName is not null)
 		{
@@ -61,6 +165,7 @@ public class SceneExportCollection : ExportCollection, IComparer<IUnityObjectBas
 		}
 		Meta meta = new Meta(GUID, sceneImporter);
 		ExportMeta(container, meta, filePath, fileSystem);
+		outputs.Commit();
 		return true;
 	}
 

@@ -83,7 +83,7 @@ public sealed class SerializableTreeType : SerializableType
 		{
 			if (primitiveNode.IsPPtr)
 			{
-				serializableType = SerializablePointerType.Shared;
+				serializableType = SerializablePointerType.FromTypeTreeTarget(primitiveNode.PPtrTargetTypeName);
 			}
 			else
 			{

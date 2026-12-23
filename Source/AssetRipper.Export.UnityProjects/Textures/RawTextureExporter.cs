@@ -22,7 +22,29 @@ internal class RawTextureExporter : BinaryAssetExporter
 
 	public override bool Export(IExportContainer container, IUnityObjectBase asset, string path, FileSystem fileSystem)
 	{
-		fileSystem.File.WriteAllBytes(path, ((ITexture2D)asset).GetImageData());
-		return true;
+		ITexture2D texture = (ITexture2D)asset;
+		string temporaryPath = AtomicExportFile.CreateTemporarySiblingPath(fileSystem, path);
+		bool committed = false;
+		try
+		{
+			using (Stream output = fileSystem.File.Create(temporaryPath))
+			{
+				if (!texture.TryCopyImageDataTo(output))
+				{
+					return false;
+				}
+			}
+
+			fileSystem.File.Move(temporaryPath, path, overwrite: true);
+			committed = true;
+			return true;
+		}
+		finally
+		{
+			if (!committed)
+			{
+				AtomicExportFile.TryDelete(fileSystem, temporaryPath);
+			}
+		}
 	}
 }

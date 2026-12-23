@@ -1,5 +1,15 @@
+using AssetRipper.Assets;
+using AssetRipper.Assets.Collections;
+using AssetRipper.Export.UnityProjects;
+using AssetRipper.Export.UnityProjects.Textures;
 using AssetRipper.Primitives;
+using AssetRipper.SourceGenerated.Classes.ClassID_117;
+using AssetRipper.SourceGenerated.Classes.ClassID_187;
+using AssetRipper.SourceGenerated.Classes.ClassID_188;
+using AssetRipper.SourceGenerated.Classes.ClassID_28;
 using AssetRipper.SourceGenerated.Classes.ClassID_1006;
+using AssetRipper.SourceGenerated.Classes.ClassID_1055;
+using AssetRipper.SourceGenerated.Enums;
 using AssetRipper.SourceGenerated.Extensions;
 using Swizzle = AssetRipper.SourceGenerated.Enums.TextureImporterSwizzle;
 
@@ -68,6 +78,36 @@ internal class TextureImporterTests
 	}
 
 	[Test]
+	public async Task SRGBTextureMatchesSourceColorSpaceForSupportedTextures()
+	{
+		TestExportContainer container = new(new UnityVersion(2022, 2));
+		foreach ((ColorSpace colorSpace, int expectedSRGB) in new[]
+		{
+			(ColorSpace.Linear, 1),
+			(ColorSpace.Gamma, 0),
+		})
+		{
+			ITexture2D texture2D = container.Collection.CreateTexture2D();
+			texture2D.ColorSpace_C28E = colorSpace;
+			await AssertTextureImporterSRGB(container, texture2D, expectedSRGB);
+			IIHVImageFormatImporter ihvImporter = ImporterFactory.GenerateIHVImporter(container, texture2D);
+			await Assert.That(ihvImporter.SRGBTexture).IsEqualTo(expectedSRGB != 0);
+
+			ITexture2DArray texture2DArray = container.Collection.CreateTexture2DArray();
+			texture2DArray.ColorSpaceE = colorSpace;
+			await AssertTextureImporterSRGB(container, texture2DArray, expectedSRGB);
+
+			ICubemapArray cubemapArray = container.Collection.CreateCubemapArray();
+			cubemapArray.ColorSpaceE = colorSpace;
+			await AssertTextureImporterSRGB(container, cubemapArray, expectedSRGB);
+
+			ITexture3D texture3D = container.Collection.CreateTexture3D();
+			texture3D.ColorSpaceE = colorSpace;
+			await AssertTextureImporterSRGB(container, texture3D, expectedSRGB);
+		}
+	}
+
+	[Test]
 	[MethodDataSource(nameof(GetRandomSwizzles))]
 	public async Task GetSwizzleMatchesSetSwizzle(Swizzle s0, Swizzle s1, Swizzle s2, Swizzle s3)
 	{
@@ -107,5 +147,30 @@ internal class TextureImporterTests
 	private static ITextureImporter CreateImporterWithoutSwizzleField()
 	{
 		return AssetCreator.CreateTextureImporter(new UnityVersion(2020, 1));
+	}
+
+	private static async Task AssertTextureImporterSRGB(IExportContainer container, IUnityObjectBase texture, int expectedSRGB)
+	{
+		ITextureImporter importer = ImporterFactory.GenerateTextureImporter(container, texture);
+		await Assert.That(importer.MipMaps.SRGBTexture).IsEqualTo(expectedSRGB);
+	}
+
+	private sealed class TestExportContainer : IExportContainer
+	{
+		public TestExportContainer(UnityVersion version)
+		{
+			ExportVersion = version;
+			Collection = AssetCreator.CreateCollection(version);
+		}
+
+		public ProcessedAssetCollection Collection { get; }
+		public AssetCollection File => Collection;
+		public UnityVersion ExportVersion { get; }
+
+		public long GetExportID(IUnityObjectBase asset) => throw new NotSupportedException();
+		public AssetRipper.IO.Files.AssetType ToExportType(Type type) => throw new NotSupportedException();
+		public MetaPtr CreateExportPointer(IUnityObjectBase asset) => throw new NotSupportedException();
+		public UnityGuid ScenePathToGUID(string name) => default;
+		public bool IsSceneDuplicate(int sceneID) => false;
 	}
 }

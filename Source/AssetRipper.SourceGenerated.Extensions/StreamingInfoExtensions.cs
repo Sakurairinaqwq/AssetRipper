@@ -17,6 +17,11 @@ public static class StreamingInfoExtensions
 		return StreamedResourceExtensions.GetContent(streamingInfo.Path, streamingInfo.GetOffset(), streamingInfo.Size, file) ?? [];
 	}
 
+	public static bool TryCopyContentTo(this IStreamingInfo streamingInfo, AssetCollection collection, Stream destination)
+	{
+		return StreamedResourceExtensions.TryCopyContentTo(streamingInfo.Path, streamingInfo.GetOffset(), streamingInfo.Size, collection, destination);
+	}
+
 	public static ulong GetOffset(this IStreamingInfo streamingInfo)
 	{
 		return streamingInfo.Has_Offset_UInt64() ? streamingInfo.Offset_UInt64 : streamingInfo.Offset_UInt32;

@@ -236,18 +236,18 @@ public sealed partial class MultiFileStream : Stream
 
 	public override long Seek(long offset, SeekOrigin origin)
 	{
-		switch (origin)
+		long originPosition = origin switch
 		{
-			case SeekOrigin.Begin:
-				Position = offset;
-				break;
-			case SeekOrigin.Current:
-				Position += offset;
-				break;
-			case SeekOrigin.End:
-				Position = Length + offset;
-				break;
+			SeekOrigin.Begin => 0,
+			SeekOrigin.Current => Position,
+			SeekOrigin.End => Length,
+			_ => throw new ArgumentException("Invalid seek origin.", nameof(origin)),
+		};
+		if (offset < -originPosition || offset > long.MaxValue - originPosition)
+		{
+			throw new ArgumentOutOfRangeException(nameof(offset), "The requested position exceeds the supported range.");
 		}
+		Position = originPosition + offset;
 		return Position;
 	}
 
@@ -284,6 +284,10 @@ public sealed partial class MultiFileStream : Stream
 
 	public override void WriteByte(byte value)
 	{
+		if (m_position >= Length)
+		{
+			throw new IOException("The write would extend beyond the multi-file stream.");
+		}
 		m_currentStream.WriteByte(value);
 		m_position++;
 		if (m_position == m_currentEnd)
@@ -294,9 +298,23 @@ public sealed partial class MultiFileStream : Stream
 
 	public override void Write(byte[] buffer, int offset, int count)
 	{
+		ArgumentNullException.ThrowIfNull(buffer);
+		ArgumentOutOfRangeException.ThrowIfNegative(offset);
+		ArgumentOutOfRangeException.ThrowIfNegative(count);
+		ArgumentOutOfRangeException.ThrowIfGreaterThan(offset, buffer.Length);
+		ArgumentOutOfRangeException.ThrowIfGreaterThan(count, buffer.Length - offset);
 		while (count > 0)
 		{
 			long available = m_currentEnd - m_position;
+			if (available <= 0)
+			{
+				NextStream();
+				available = m_currentEnd - m_position;
+				if (available <= 0)
+				{
+					throw new IOException("The write would extend beyond the multi-file stream.");
+				}
+			}
 			int toWrite = count < available ? count : (int)available;
 			m_currentStream.Write(buffer, offset, toWrite);
 			m_position += toWrite;

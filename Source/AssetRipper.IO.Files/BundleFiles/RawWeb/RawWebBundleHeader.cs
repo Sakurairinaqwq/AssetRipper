@@ -24,6 +24,7 @@ public abstract record class RawWebBundleHeader : BundleHeader
 
 	public sealed override void Read(EndianReader reader)
 	{
+		long headerStart = reader.BaseStream.Position;
 		base.Read(reader);
 		if (HasHash(Version))
 		{
@@ -33,7 +34,22 @@ public abstract record class RawWebBundleHeader : BundleHeader
 		MinimumStreamedBytes = reader.ReadUInt32();
 		HeaderSize = reader.ReadInt32();
 		NumberOfScenesToDownloadBeforeStreaming = reader.ReadInt32();
-		Scenes = reader.ReadEndianArray<BundleScene>();
+		int sceneCount = reader.ReadInt32();
+		int trailingFieldSize = (HasCompleteFileSize(Version) ? sizeof(uint) : 0)
+			+ (HasUncompressedBlocksInfoSize(Version) ? sizeof(uint) : 0);
+		long remainingHeaderSize = HeaderSize - (reader.BaseStream.Position - headerStart);
+		long remainingStreamSize = reader.BaseStream.Length - reader.BaseStream.Position;
+		if (HeaderSize < 0 || remainingHeaderSize < trailingFieldSize || remainingHeaderSize > remainingStreamSize || sceneCount < 0
+			|| sceneCount > (remainingHeaderSize - trailingFieldSize) / BundleScene.SerializedSize)
+		{
+			throw new InvalidDataException($"Invalid raw/web bundle scene count: {sceneCount}.");
+		}
+
+		Scenes = new BundleScene[sceneCount];
+		for (int i = 0; i < sceneCount; i++)
+		{
+			Scenes[i] = reader.ReadEndian<BundleScene>();
+		}
 		if (HasCompleteFileSize(Version))
 		{
 			CompleteFileSize = reader.ReadUInt32();

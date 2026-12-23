@@ -1,9 +1,14 @@
+{{ASSET_RIPPER_SUBSHADER_BEGIN}}
 	SubShader{
-		Tags { "RenderType"="Opaque" }
-		LOD 200
+		{{ASSET_RIPPER_SUBSHADER_TAGS}}
+		LOD {{ASSET_RIPPER_SUBSHADER_LOD}}
 
+		{{ASSET_RIPPER_PASS_BEGIN}}
 		Pass
 		{
+			{{ASSET_RIPPER_PASS_NAME}}
+			{{ASSET_RIPPER_PASS_TAGS}}
+			{{ASSET_RIPPER_PASS_STATE}}
 			HLSLPROGRAM
 			#pragma vertex vert
 			#pragma fragment frag
@@ -48,4 +53,6 @@
 
 			ENDHLSL
 		}
+		{{ASSET_RIPPER_PASS_END}}
 	}
+{{ASSET_RIPPER_SUBSHADER_END}}

@@ -1,6 +1,9 @@
 ﻿using AssetRipper.Export.UnityProjects.Scripts.AssemblyDefinitions;
 using AssetRipper.Import.Logging;
 using AssetRipper.SourceGenerated.Classes.ClassID_115;
+using AssetRipper.Import.Structure.Assembly.Serializable;
+using AssetRipper.SerializationLogic;
+using AssetRipper.SourceGenerated.Classes.ClassID_114;
 using System.Diagnostics;
 
 namespace AssetRipper.Export.UnityProjects.Scripts;
@@ -29,6 +32,9 @@ public sealed class EmptyScriptExportCollection : ScriptExportCollectionBase
 		string assetsDirectoryPath = fileSystem.Path.Join(projectDirectory, AssetsKeyword);
 
 		Dictionary<string, AssemblyDefinitionDetails> assemblyDefinitionDetailsDictionary = new();
+		Dictionary<string, string> assemblyFolderNames = CreateUniqueAssemblyFolderNames(UniqueScripts.Keys.Select(info => info.Assembly));
+		Dictionary<MonoScriptInfo, ScriptExportPath> scriptPaths = CreateUniqueScriptPaths(UniqueScripts.Keys, assemblyFolderNames);
+		Dictionary<MonoScriptInfo, RecoveredFieldLayout> recoveredFields = CreateRecoveredFields();
 
 		foreach ((MonoScriptInfo info, IMonoScript script) in UniqueScripts)
 		{
@@ -37,20 +43,22 @@ public sealed class EmptyScriptExportCollection : ScriptExportCollectionBase
 				continue;
 			}
 
-			GetExportSubPath(info, out string subFolderPath, out string fileName);
-			string folderPath = fileSystem.Path.Join(assetsDirectoryPath, subFolderPath);
-			string filePath = fileSystem.Path.Join(folderPath, fileName);
-			fileSystem.Directory.Create(folderPath);
-			fileSystem.File.WriteAllText(filePath, EmptyScript.GetContent(info));
+			string assemblyFolderName = assemblyFolderNames[info.Assembly];
+			ScriptExportPath exportPath = scriptPaths[info];
+			string folderPath = fileSystem.Path.Join(assetsDirectoryPath, exportPath.FolderPath);
+			string filePath = fileSystem.Path.Join(folderPath, exportPath.FileName);
+			RecoveredFieldLayout layout = recoveredFields.TryGetValue(info, out RecoveredFieldLayout recovered)
+				? recovered
+				: new RecoveredFieldLayout([], []);
+			ExportScriptIfMissing(container, script, filePath, EmptyScript.GetContent(info, layout), fileSystem, projectDirectory);
 			string assemblyName = info.Assembly;
 			if (!assemblyDefinitionDetailsDictionary.ContainsKey(assemblyName))
 			{
-				string assemblyDirectoryPath = fileSystem.Path.Join(assetsDirectoryPath, GetScriptsFolderName(assemblyName), assemblyName);
+				string assemblyDirectoryPath = fileSystem.Path.Join(assetsDirectoryPath, GetScriptsFolderName(assemblyName), assemblyFolderName);
 				AssemblyDefinitionDetails details = new AssemblyDefinitionDetails(assemblyName, assemblyDirectoryPath);
 				assemblyDefinitionDetailsDictionary.Add(assemblyName, details);
 			}
 
-			OnScriptExported(container, script, filePath, fileSystem);
 		}
 
 		// assembly definitions were added in 2017.3
@@ -69,5 +77,36 @@ public sealed class EmptyScriptExportCollection : ScriptExportCollectionBase
 		}
 
 		return true;
+	}
+
+	private Dictionary<MonoScriptInfo, RecoveredFieldLayout> CreateRecoveredFields()
+	{
+		Dictionary<MonoScriptInfo, List<SerializableType.Field[]>> layoutsByScript = new();
+		foreach (IMonoBehaviour monoBehaviour in FirstScript.Collection.Bundle.FetchAssetsInHierarchy().OfType<IMonoBehaviour>())
+		{
+			if (monoBehaviour.ScriptP is not { } script
+				|| monoBehaviour.Structure is not SerializableStructure structure
+				|| structure.Type.Fields.Count == 0)
+			{
+				continue;
+			}
+
+			MonoScriptInfo info = MonoScriptInfo.From(script);
+			if (!UniqueScripts.ContainsKey(info))
+			{
+				continue;
+			}
+
+			if (!layoutsByScript.TryGetValue(info, out List<SerializableType.Field[]>? scriptLayouts))
+			{
+				scriptLayouts = new List<SerializableType.Field[]>();
+				layoutsByScript.Add(info, scriptLayouts);
+			}
+			scriptLayouts.Add(structure.Type.Fields.ToArray());
+		}
+
+		return layoutsByScript.ToDictionary(
+			pair => pair.Key,
+			pair => RecoveredScriptFields.MergeLayouts(pair.Value));
 	}
 }

@@ -17,6 +17,10 @@ public sealed partial class TypeTree
 
 	internal void ReadBlob(SerializedReader reader)
 	{
+		if (reader.MetadataEnd - reader.BaseStream.Position < 16 + sizeof(uint))
+		{
+			throw new InvalidDataException("Type tree blob header exceeds the metadata boundary.");
+		}
 		ContentHash = Hash128.Read(reader);
 		uint size = reader.ReadUInt32();
 		if (size == 0)
@@ -35,8 +39,13 @@ public sealed partial class TypeTree
 
 	private void ReadBlobContents(SerializedReader reader, uint size)
 	{
-		long end = reader.BaseStream.Position + size;
-		if (size < 16 || end > reader.BaseStream.Length || reader.ReadUInt32() != Magic)
+		long start = reader.BaseStream.Position;
+		if (size < 16 || start > reader.MetadataEnd || size > reader.MetadataEnd - start)
+		{
+			throw new InvalidDataException("Type tree blob exceeds the metadata boundary.");
+		}
+		long end = start + size;
+		if (reader.ReadUInt32() != Magic)
 		{
 			throw new InvalidDataException("Invalid type tree blob header.");
 		}
@@ -45,8 +54,13 @@ public sealed partial class TypeTree
 		Read(reader, end);
 		if (BlobVersion >= SharedSubtreeBlobVersion)
 		{
+			if (end - reader.BaseStream.Position < sizeof(int))
+			{
+				throw new InvalidDataException("Invalid subtree hash table size.");
+			}
 			int count = reader.ReadInt32();
-			if (count < 0 || reader.BaseStream.Position + 16L * count != end)
+			long remainingBytes = end - reader.BaseStream.Position;
+			if (count < 0 || remainingBytes < 0 || count > remainingBytes / 16 || count * 16L != remainingBytes)
 			{
 				throw new InvalidDataException("Invalid subtree hash table size.");
 			}

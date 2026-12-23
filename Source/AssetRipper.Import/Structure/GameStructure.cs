@@ -19,8 +19,11 @@ public sealed class GameStructure : IDisposable
 	public IAssemblyManager AssemblyManager { get; set; }
 	public FileSystem FileSystem { get; }
 
-	private GameStructure(List<string> paths, FileSystem fileSystem, CoreConfiguration configuration)
+	private readonly ZipExtractor extractor;
+
+	private GameStructure(List<string> paths, FileSystem fileSystem, CoreConfiguration configuration, ZipExtractor extractor)
 	{
+		this.extractor = extractor;
 		Logger.SendStatusChange("loading_step_detect_platform");
 		FileSystem = fileSystem;
 		PlatformChecker.CheckPlatform(paths, fileSystem, out PlatformGameStructure? platformStructure, out MixedGameStructure? mixedStructure);
@@ -33,15 +36,20 @@ public sealed class GameStructure : IDisposable
 
 		Logger.SendStatusChange("loading_step_initialize_layout");
 
-		InitializeAssemblyManager(configuration);
-
-		Logger.SendStatusChange("loading_step_begin_scheme_processing");
-
-		InitializeGameCollection(configuration.ImportSettings.DefaultVersion, configuration.ImportSettings.TargetVersion);
-
-		if (!FileCollection.HasAnyAssetCollections())
+		try
 		{
-			Logger.Log(LogType.Warning, LogCategory.Import, "The game structure processor could not find any valid assets.");
+			InitializeAssemblyManager(configuration);
+			Logger.SendStatusChange("loading_step_begin_scheme_processing");
+			InitializeGameCollection(configuration.ImportSettings.DefaultVersion, configuration.ImportSettings.TargetVersion);
+			if (!FileCollection.HasAnyAssetCollections())
+			{
+				Logger.Log(LogType.Warning, LogCategory.Import, "The game structure processor could not find any valid assets.");
+			}
+		}
+		catch
+		{
+			Dispose();
+			throw;
 		}
 	}
 
@@ -51,13 +59,21 @@ public sealed class GameStructure : IDisposable
 
 	public static GameStructure Load(IEnumerable<string> paths, FileSystem fileSystem, CoreConfiguration configuration)
 	{
-		List<string> toProcess = ZipExtractor.Process(paths, fileSystem);
-		if (toProcess.Count == 0)
+		ZipExtractor extractor = new(fileSystem);
+		try
 		{
-			throw new ArgumentException("Game files not found", nameof(paths));
+			List<string> toProcess = extractor.Process(paths);
+			if (toProcess.Count == 0)
+			{
+				throw new ArgumentException("Game files not found", nameof(paths));
+			}
+			return new GameStructure(toProcess, fileSystem, configuration, extractor);
 		}
-
-		return new GameStructure(toProcess, fileSystem, configuration);
+		catch
+		{
+			extractor.Dispose();
+			throw;
+		}
 	}
 
 	[MemberNotNull(nameof(FileCollection))]
@@ -109,6 +125,7 @@ public sealed class GameStructure : IDisposable
 		{
 			Logger.Error(LogCategory.Import, "Could not initialize assembly manager. Switching to the 'Unknown' scripting backend.");
 			Logger.Error(ex);
+			AssemblyManager.Dispose();
 			AssemblyManager = new BaseManager(OnRequestAssembly);
 		}
 	}
@@ -163,13 +180,20 @@ public sealed class GameStructure : IDisposable
 
 	public void Dispose()
 	{
-		Dispose(true);
-		GC.SuppressFinalize(this);
-	}
-
-	private void Dispose(bool _)
-	{
-		AssemblyManager?.Dispose();
-		FileCollection?.Dispose();
+		try
+		{
+			AssemblyManager?.Dispose();
+		}
+		finally
+		{
+			try
+			{
+				FileCollection?.Dispose();
+			}
+			finally
+			{
+				extractor.Dispose();
+			}
+		}
 	}
 }

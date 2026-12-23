@@ -108,7 +108,8 @@ internal class ExportTests
 	{
 		ProcessedAssetCollection collection = AssetCreator.CreateCollection(UnityVersion.V_2022);
 
-		collection.CreateMesh();
+		IMesh mesh = collection.CreateMesh();
+		await Assert.That(mesh.StreamData!.IsSet()).IsFalse();
 
 		VirtualFileSystem fileSystem = Export(collection);
 
@@ -122,10 +123,29 @@ internal class ExportTests
 
 		IMesh mesh = collection.CreateMesh();
 		mesh.FillWithCompressedMeshData(MeshData.CreateTriangleMesh());
+		await Assert.That(mesh.StreamData!.IsSet()).IsFalse();
 
 		VirtualFileSystem fileSystem = Export(collection);
 
 		await Assert.That(fileSystem.File.Exists("/output/ExportedProject/Assets/Mesh/Mesh.asset")).IsTrue();
+	}
+
+	[Test]
+	public async Task MissingMeshStreamDataIsNotExportedAndItsReferenceIsRestored()
+	{
+		ProcessedAssetCollection collection = AssetCreator.CreateCollection(UnityVersion.V_2022);
+		IMesh mesh = collection.CreateMesh();
+		Utf8String path = "missing.resource";
+		const ulong offset = 5;
+		const uint size = 3;
+		mesh.StreamData!.SetValues(path, offset, size);
+
+		VirtualFileSystem fileSystem = Export(collection);
+
+		await Assert.That(fileSystem.File.Exists("/output/ExportedProject/Assets/Mesh/Mesh.asset")).IsFalse();
+		await Assert.That(mesh.StreamData!.Path).IsEqualTo(path);
+		await Assert.That(mesh.StreamData.GetOffset()).IsEqualTo(offset);
+		await Assert.That(mesh.StreamData.Size).IsEqualTo(size);
 	}
 
 	public static IEnumerable<(string AssemblyName, string AssemblyGuid)> AssemblyGuidTestCases() =>

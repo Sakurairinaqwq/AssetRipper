@@ -1,4 +1,4 @@
-﻿using AssetRipper.Assets.Generics;
+using AssetRipper.Assets.Generics;
 using AssetRipper.Assets.Metadata;
 using AssetRipper.Primitives;
 
@@ -14,7 +14,7 @@ internal sealed class PairListObject : CustomInjectedObjectBase
 		--- !u!0 &1
 		PairListObject:
 		  list:
-		  - :
+		  - '': ''
 		  - _key: _value
 
 		""";

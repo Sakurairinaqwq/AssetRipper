@@ -7,6 +7,7 @@ using AssetRipper.SourceGenerated.Classes.ClassID_141;
 using AssetRipper.SourceGenerated.Classes.ClassID_2;
 using AssetRipper.SourceGenerated.Classes.ClassID_3;
 using AssetRipper.SourceGenerated.Extensions;
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace AssetRipper.Processing.Scenes;
@@ -14,33 +15,26 @@ namespace AssetRipper.Processing.Scenes;
 public static partial class SceneHelpers
 {
 	private const string AssetsName = "Assets/";
-	private const string LibaryPackageCacheName = "Library/PackageCache/";
+	private const string PackagesName = "Packages/";
+	private const string LibraryPackageCacheName = "Library/PackageCache/";
 	private const string LevelName = "level";
 	private const string MainSceneName = "maindata";
 
 	public static bool TryGetFileNameToSceneIndex(string name, UnityVersion version, out int index)
 	{
-		if (HasMainData(version))
+		bool hasMainData = HasMainData(version);
+		if (hasMainData && name == MainSceneName)
 		{
-			if (name == MainSceneName)
-			{
-				index = 0;
-				return true;
-			}
-
-			if (SceneNameFormat.IsMatch(name))
-			{
-				index = int.Parse(name.AsSpan(LevelName.Length)) + 1;
-				return true;
-			}
+			index = 0;
+			return true;
 		}
-		else
+
+		if (SceneNameFormat.IsMatch(name)
+			&& int.TryParse(name.AsSpan(LevelName.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int levelIndex)
+			&& (!hasMainData || levelIndex < int.MaxValue))
 		{
-			if (SceneNameFormat.IsMatch(name))
-			{
-				index = int.Parse(name.AsSpan(LevelName.Length));
-				return true;
-			}
+			index = hasMainData ? levelIndex + 1 : levelIndex;
+			return true;
 		}
 
 		index = -1;
@@ -83,67 +77,69 @@ public static partial class SceneHelpers
 
 	public static bool TryGetScenePath(AssetCollection collection, [NotNullWhen(true)] IBuildSettings? buildSettings, [NotNullWhen(true)] out string? result)
 	{
-		if (buildSettings is not null && TryGetFileNameToSceneIndex(collection.Name, collection.OriginalVersion, out int index))
+		if (buildSettings is not null && TryGetFileNameToSceneIndex(collection.Name, collection.OriginalVersion, out int index)
+			&& index < buildSettings.Scenes.Count)
 		{
-			if (index >= buildSettings.Scenes.Count)
-			{
-				//This can happen in the following situation:
-				//1. A game is built with N scenes and published to a distribution platform.
-				//2. One of the scenes is removed from the project, for whatever reason.
-				//3. The game is built again, with the new scene list.
-				//4. When updating the game, the developer forgets to delete the Nth scene file.
-				//5. Now, there are N-1 scenes in the BuildSettings, but N scene files for AssetRipper to find.
-				result = null;
-				return false;
-			}
-			string scenePath = buildSettings.Scenes[index].String;
-			string extension = Path.GetExtension(scenePath);
-			if (scenePath.StartsWith(AssetsName, StringComparison.Ordinal))
-			{
-				result = scenePath[..^extension.Length];
-				return true;
-			}
-			else if (scenePath.StartsWith(LibaryPackageCacheName, StringComparison.Ordinal))
-			{
-				result = scenePath[..^extension.Length];
-				return true;
-			}
-			else if (Path.IsPathRooted(scenePath))
-			{
-				// pull/uTiny 617
-				// NOTE: absolute project path may contain Assets/ in its name so in this case we get incorrect scene path, but there is no way to bypass this issue
-				int startIndex = scenePath.IndexOf(AssetsName);
-				if (startIndex < 0)
-				{
-					startIndex = scenePath.IndexOf(LibaryPackageCacheName);
-				}
-				if (startIndex < 0)
-				{
-					result = null;
-					return false;
-				}
-				result = scenePath[startIndex..^extension.Length];
-				return true;
-			}
-			else if (scenePath.Length == 0)
-			{
-				// If a game is built without included scenes, Unity creates one with empty name.
-				result = null;
-				return false;
-			}
-			else
-			{
-				result = Path.Join("Assets", "Scenes", scenePath);
-				return true;
-			}
+			return TryGetScenePath(buildSettings.Scenes[index].String, out result);
 		}
 		result = null;
 		return false;
 	}
 
+	/// <summary>Returns the project-relative path without the .unity extension, independent of the host OS.</summary>
+	public static bool TryGetScenePath(string buildSettingsPath, [NotNullWhen(true)] out string? result)
+	{
+		result = null;
+		string path = buildSettingsPath.Replace('\\', '/');
+		ReadOnlySpan<char> remaining = path;
+		if (remaining.EndsWith(".unity", StringComparison.OrdinalIgnoreCase))
+		{
+			remaining = remaining[..^".unity".Length];
+		}
+		if (remaining.IsEmpty || remaining[^1] == '/' || remaining.Contains('\0'))
+		{
+			return false;
+		}
+
+		// Absolute paths can originate on another platform. Only match full directory
+		// names, and keep package roots even if the package contains an Assets folder.
+		bool rooted = OriginalPathHelper.IsRootedPath(path);
+		while (!remaining.IsEmpty)
+		{
+			string? root = remaining.StartsWith(AssetsName, StringComparison.OrdinalIgnoreCase) ? AssetsName
+				: remaining.StartsWith(PackagesName, StringComparison.OrdinalIgnoreCase) ? PackagesName
+				: remaining.StartsWith(LibraryPackageCacheName, StringComparison.OrdinalIgnoreCase) ? LibraryPackageCacheName
+				: null;
+			if (root is not null || !rooted)
+			{
+				ReadOnlySpan<char> suffix = remaining[(root?.Length ?? 0)..];
+				if ((root is PackagesName or LibraryPackageCacheName) && !suffix.Contains('/'))
+				{
+					return false;
+				}
+				foreach (Range range in suffix.Split('/'))
+				{
+					if (suffix[range] is "" or "." or ".." || suffix[range].Contains(':'))
+					{
+						return false;
+					}
+				}
+				result = string.Concat(root ?? "Assets/Scenes/", suffix);
+				return true;
+			}
+			int slash = remaining.IndexOf('/');
+			if (slash < 0)
+			{
+				break;
+			}
+			remaining = remaining[(slash + 1)..];
+		}
+		return false;
+	}
+
 	public static bool IsSceneDuplicate(int sceneIndex, IBuildSettings? buildSettings)
 	{
-		if (buildSettings == null)
+		if (buildSettings is null || sceneIndex < 0 || sceneIndex >= buildSettings.Scenes.Count)
 		{
 			return false;
 		}

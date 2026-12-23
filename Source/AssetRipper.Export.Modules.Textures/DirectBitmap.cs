@@ -6,13 +6,13 @@ public abstract class DirectBitmap
 {
 	public static DirectBitmap Empty => EmptyDirectBitmap.Instance;
 
-	public int Height { get; }
-	public int Width { get; }
+	public int Height { get; private protected set; }
+	public int Width { get; private protected set; }
 	public int Depth { get; }
 	public int ByteSize => (int)CalculateByteSize(Width, Height, Depth, PixelSize);
 	public Span<byte> Bits => new Span<byte>(Data, 0, ByteSize);
 	public abstract int PixelSize { get; }
-	protected byte[] Data { get; }
+	protected byte[] Data { get; private protected set; }
 	public bool IsEmpty => Width == 0 || Height == 0 || Depth == 0;
 
 	protected DirectBitmap(int width, int height, int depth)

@@ -51,7 +51,6 @@ public abstract partial class SerializedTypeBase
 		{
 			typeIdLocal = RawTypeID < 0 ? -1 : RawTypeID;
 			IsStrippedType = false;
-			ScriptTypeIndex = -1;
 		}
 		else
 		{
@@ -59,16 +58,20 @@ public abstract partial class SerializedTypeBase
 			IsStrippedType = reader.ReadBoolean();
 		}
 
-		if (reader.Generation >= FormatVersion.RefactorTypeData)
+		if (HasScriptTypeIndex(reader.Generation))
 		{
 			ScriptTypeIndex = reader.ReadInt16();
+		}
+		else
+		{
+			ScriptTypeIndex = -1;
 		}
 
 		if (reader.Generation >= FormatVersion.HasTypeTreeHashes)
 		{
 			bool readScriptID = (typeIdLocal == -1)
 				|| (typeIdLocal == 114)
-				|| (!IgnoreScriptTypeForHash(reader.Generation, reader.Version) && ScriptTypeIndex >= 0);
+				|| (HasScriptTypeIndex(reader.Generation) && !IgnoreScriptTypeForHash(reader.Generation, reader.Version) && ScriptTypeIndex >= 0);
 			if (readScriptID)
 			{
 				ScriptID = Hash128.Read(reader);
@@ -116,9 +119,10 @@ public abstract partial class SerializedTypeBase
 		}
 		if (HasHash(writer.Generation))
 		{
-			bool writeScriptID = (RawTypeID == -1)
-				|| (RawTypeID == 114)
-				|| (!IgnoreScriptTypeForHash(writer.Generation, writer.Version) && ScriptTypeIndex >= 0);
+			int typeIdLocal = writer.Generation < FormatVersion.RefactoredClassId && RawTypeID < 0 ? -1 : RawTypeID;
+			bool writeScriptID = (typeIdLocal == -1)
+				|| (typeIdLocal == 114)
+				|| (HasScriptTypeIndex(writer.Generation) && !IgnoreScriptTypeForHash(writer.Generation, writer.Version) && ScriptTypeIndex >= 0);
 			if (writeScriptID)
 			{
 				ScriptID.Write(writer);

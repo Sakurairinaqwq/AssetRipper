@@ -81,6 +81,11 @@ public sealed class SceneHierarchyObject : GameObjectHierarchyObject, INamed
 
 		foreach (IUnityObjectBase asset in scene.Assets)
 		{
+			if (asset.AssetInfo.IsStripped)
+			{
+				sceneHierarchy.StrippedAssets.Add(asset);
+			}
+
 			switch (asset)
 			{
 				case IGameObject gameObject:

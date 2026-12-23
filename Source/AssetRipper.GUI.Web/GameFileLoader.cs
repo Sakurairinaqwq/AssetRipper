@@ -41,10 +41,10 @@ public static class GameFileLoader
 
 	public static void Reset()
 	{
-		if (GameData is not null)
+		if (GameData is { } oldData)
 		{
 			GameData = null;
-			GC.Collect();
+			oldData.Dispose();
 			Logger.Info(LogCategory.General, "Data was reset.");
 		}
 	}
@@ -58,7 +58,7 @@ public static class GameFileLoader
 
 	public static async Task ExportUnityProject(string path)
 	{
-		if (IsLoaded && IsValidExportDirectory(path))
+		if (IsLoaded && CanExport(GameData, path))
 		{
 			if (IsNonEmptyDirectory(path))
 			{
@@ -77,7 +77,7 @@ public static class GameFileLoader
 
 	public static async Task ExportPrimaryContent(string path)
 	{
-		if (IsLoaded && IsValidExportDirectory(path))
+		if (IsLoaded && CanExport(GameData, path))
 		{
 			if (IsNonEmptyDirectory(path))
 			{
@@ -105,17 +105,16 @@ public static class GameFileLoader
 		return settings;
 	}
 
-	private static bool IsValidExportDirectory(string path)
+	private static bool CanExport(GameData data, string path)
 	{
-		if (string.IsNullOrEmpty(path))
+		if (!data.GameBundle.HasAnyAssetCollections())
 		{
-			Logger.Error(LogCategory.Export, "Export path is empty");
+			Logger.Error(LogCategory.Export, "No Unity asset collections were loaded. Existing output was preserved.");
 			return false;
 		}
-		string directoryName = Path.GetFileName(path);
-		if (directoryName is "Desktop" or "Documents" or "Downloads")
+		if (!ExportDirectoryValidator.IsValid(path))
 		{
-			Logger.Error(LogCategory.Export, $"Export path '{path}' is a system directory");
+			Logger.Error(LogCategory.Export, $"Export path '{path}' is empty, invalid, or a protected system directory");
 			return false;
 		}
 		return true;

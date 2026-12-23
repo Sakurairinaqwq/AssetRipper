@@ -1,7 +1,12 @@
+using AssetRipper.Assets.Collections;
+using AssetRipper.Import.AssetCreation;
 using AssetRipper.IO.Endian;
 using AssetRipper.Primitives;
+using AssetRipper.SourceGenerated.Classes.ClassID_43;
 using AssetRipper.SourceGenerated.Extensions;
+using AssetRipper.SourceGenerated.Subclasses.ChannelInfo;
 using System.Runtime.CompilerServices;
+using System.Numerics;
 
 namespace AssetRipper.Tests;
 
@@ -88,6 +93,52 @@ internal class VertexDataBlobTests
 				await Assert.That(meshData2.Skin).IsNull();
 			}
 		}
+	}
+
+	[Test]
+	public async Task InterleavedVertexChannelsReadCorrectly()
+	{
+		ProcessedAssetCollection collection = AssetCreator.CreateCollection(UnityVersion.V_2022);
+		IMesh mesh = collection.CreateMesh();
+		mesh.VertexData.VertexCount = 2;
+		mesh.VertexData.Data = CreateInterleavedVertexPayload();
+
+		var channels = mesh.VertexData.Channels ?? throw new InvalidOperationException("The test mesh has no vertex channels.");
+		channels.Clear();
+		ChannelInfo positions = channels.AddNew();
+		positions.Dimension = 3;
+		positions.Offset = 0;
+		positions.Format = 0;
+		positions.Stream = 0;
+		ChannelInfo normals = channels.AddNew();
+		normals.Dimension = 3;
+		normals.Offset = 12;
+		normals.Format = 0;
+		normals.Stream = 0;
+
+		MeshData meshData = VertexDataBlob.Create(mesh).ToMeshData();
+
+		await Assert.That(meshData.Vertices).IsEquivalentTo([new Vector3(1, 2, 3), new Vector3(4, 5, 6)]);
+		await Assert.That(meshData.Normals).IsEquivalentTo([new Vector3(7, 8, 9), new Vector3(10, 11, 12)]);
+	}
+
+	private static byte[] CreateInterleavedVertexPayload()
+	{
+		using MemoryStream memoryStream = new();
+		using EndianWriter writer = new(memoryStream, EndianType.LittleEndian);
+		writer.Write(1f);
+		writer.Write(2f);
+		writer.Write(3f);
+		writer.Write(7f);
+		writer.Write(8f);
+		writer.Write(9f);
+		writer.Write(4f);
+		writer.Write(5f);
+		writer.Write(6f);
+		writer.Write(10f);
+		writer.Write(11f);
+		writer.Write(12f);
+		return memoryStream.ToArray();
 	}
 
 	private static async Task AssertEquivalence<T>(

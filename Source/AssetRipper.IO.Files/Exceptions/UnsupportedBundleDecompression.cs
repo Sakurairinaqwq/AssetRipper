@@ -4,12 +4,14 @@ namespace AssetRipper.IO.Files.Exceptions;
 
 public sealed class UnsupportedBundleDecompression : NotSupportedException
 {
-	private UnsupportedBundleDecompression(string message) : base(message) { }
+	private UnsupportedBundleDecompression(string message, Exception? innerException = null) : base(message, innerException) { }
 
 	[DoesNotReturn]
-	public static void ThrowLzham(string fileName)
+	internal static void ThrowLzham(string fileName, Exception innerException)
 	{
-		throw new UnsupportedBundleDecompression($"Lzham decompression is not currently supported. File: {fileName}");
+		throw new UnsupportedBundleDecompression(
+			$"Compression type 4 is not a valid Arknights custom LZ4 block. Standard LZHAM decoding is not available. File: {fileName}",
+			innerException);
 	}
 
 	[DoesNotReturn]

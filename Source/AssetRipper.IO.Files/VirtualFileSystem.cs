@@ -11,6 +11,8 @@ public partial class VirtualFileSystem : FileSystem
 
 	private sealed class DirectoryEntry
 	{
+		private string? fullName;
+
 		public string Name { get; }
 		public DirectoryEntry? Parent { get; }
 		public Dictionary<string, DirectoryEntry> Children { get; } = [];
@@ -19,24 +21,11 @@ public partial class VirtualFileSystem : FileSystem
 		[MemberNotNullWhen(false, nameof(Parent))]
 		public bool IsRoot => Parent is null;
 
-		public string FullName
-		{
-			get
-			{
-				if (IsRoot)
-				{
-					return "/";
-				}
-				else if (Parent.IsRoot)
-				{
-					return $"/{Name}";
-				}
-				else
-				{
-					return $"{Parent.FullName}/{Name}";
-				}
-			}
-		}
+		public string FullName => fullName ??= IsRoot
+			? "/"
+			: Parent.IsRoot
+				? $"/{Name}"
+				: $"{Parent.FullName}/{Name}";
 
 		public int TotalFileCount
 		{
@@ -127,23 +116,12 @@ public partial class VirtualFileSystem : FileSystem
 
 	private sealed class FileEntry
 	{
+		private string? fullName;
+
 		public string Name { get; }
 		public DirectoryEntry Parent { get; }
 		public SmartStream Stream { get; }
-		public string FullName
-		{
-			get
-			{
-				if (Parent.IsRoot)
-				{
-					return $"/{Name}";
-				}
-				else
-				{
-					return $"{Parent.FullName}/{Name}";
-				}
-			}
-		}
+		public string FullName => fullName ??= Parent.IsRoot ? $"/{Name}" : $"{Parent.FullName}/{Name}";
 		public FileEntry(string name, DirectoryEntry parent, SmartStream stream)
 		{
 			Name = name;
@@ -204,6 +182,45 @@ public partial class VirtualFileSystem : FileSystem
 
 	public partial class VirtualFileImplementation
 	{
+		public override void Move(string sourcePath, string destinationPath, bool overwrite)
+		{
+			string[] sourceParts = Path.GetPathParts(sourcePath);
+			string[] destinationParts = Path.GetPathParts(destinationPath);
+			if (sourceParts.Length == 0 || destinationParts.Length == 0)
+			{
+				throw new ArgumentException("Paths cannot be empty.");
+			}
+
+			DirectoryEntry sourceDirectory = Parent.OpenDirectory(sourceParts.AsSpan(0, sourceParts.Length - 1));
+			DirectoryEntry destinationDirectory = Parent.OpenDirectory(destinationParts.AsSpan(0, destinationParts.Length - 1));
+			string sourceName = sourceParts[^1];
+			string destinationName = destinationParts[^1];
+			if (ReferenceEquals(sourceDirectory, destinationDirectory) && sourceName == destinationName)
+			{
+				return;
+			}
+
+			FileEntry sourceFile = sourceDirectory.OpenFile(sourceName);
+			if (destinationDirectory.Children.ContainsKey(destinationName))
+			{
+				throw new IOException($"The destination path '{destinationPath}' is a directory.");
+			}
+			if (destinationDirectory.TryOpenFile(destinationName) is FileEntry existingDestination)
+			{
+				if (!overwrite)
+				{
+					throw new IOException($"The destination file '{destinationPath}' already exists.");
+				}
+				destinationDirectory.Files.Remove(destinationName);
+				existingDestination.Stream.Dispose();
+			}
+
+			sourceDirectory.Files.Remove(sourceName);
+			SmartStream movedStream = sourceFile.Stream.CreateReference();
+			sourceFile.Stream.Dispose();
+			destinationDirectory.Files[destinationName] = new FileEntry(destinationName, destinationDirectory, movedStream);
+		}
+
 		public override SmartStream Create(string path)
 		{
 			string[] pathParts = Path.GetPathParts(path);
@@ -228,7 +245,9 @@ public partial class VirtualFileSystem : FileSystem
 			ReadOnlySpan<string> directoryParts = pathParts.AsSpan(0, pathParts.Length - 1);
 			string fileName = pathParts[^1];
 			DirectoryEntry directory = Parent.OpenDirectory(directoryParts);
-			return directory.OpenFile(fileName).Stream.CreateReference();
+			SmartStream stream = directory.OpenFile(fileName).Stream.CreateReference();
+			stream.Position = 0;
+			return stream;
 		}
 		public override SmartStream OpenRead(string path) => Open(path);
 		public override SmartStream OpenWrite(string path) => Open(path);

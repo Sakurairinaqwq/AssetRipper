@@ -14,8 +14,8 @@ internal sealed class GuidDictionaryObject : CustomInjectedObjectBase
 		--- !u!0 &1
 		GuidDictionaryObject:
 		  guidDictionary:
-		    00000000000000000000000000000000: 0
-		    00000000000000000000000000000000: 1
+		    '00000000000000000000000000000000': 0
+		    '00000000000000000000000000000000': 1
 
 		""";
 

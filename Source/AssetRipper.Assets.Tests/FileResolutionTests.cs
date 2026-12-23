@@ -177,6 +177,49 @@ public class FileResolutionTests
 	}
 
 	[Test]
+	public async Task ArchiveResourceResolutionUsesTheFullPathBeforeBasenameFallback()
+	{
+		const string firstName = "archive:/textures/day/shared.resS";
+		const string secondName = "archive:/textures/night/shared.resS";
+		GameBundle gameBundle = new();
+		ProcessedBundle firstBundle = new("day-bundle");
+		ProcessedBundle secondBundle = new("night-bundle");
+		gameBundle.AddBundle(firstBundle);
+		gameBundle.AddBundle(secondBundle);
+		ResourceFile first = CreateNewResourceFile(firstName);
+		ResourceFile second = CreateNewResourceFile(secondName);
+		firstBundle.AddResource(first);
+		secondBundle.AddResource(second);
+
+		await Assert.That(gameBundle.ResolveResource(firstName)).IsEqualTo(first);
+		await Assert.That(gameBundle.ResolveResource(secondName)).IsEqualTo(second);
+		await Assert.That(gameBundle.ResolveResource("shared.resS")).IsEqualTo(first);
+
+		const string renamedSecondName = "archive:/textures/dusk/shared.resS";
+		second.Name = renamedSecondName;
+		await Assert.That(gameBundle.ResolveResource(secondName)).IsEqualTo(first);
+		await Assert.That(gameBundle.ResolveResource(renamedSecondName)).IsEqualTo(second);
+	}
+
+	[Test]
+	public async Task ArchiveResourceBasenameFallbackAcceptsWindowsSeparatorsOnEveryPlatform()
+	{
+		const string archiveName = "archive:/textures\\day\\shared.resS";
+		GameBundle gameBundle = new();
+		ResourceFile resource = CreateNewResourceFile(archiveName);
+		gameBundle.AddResource(resource);
+
+		await Assert.That(gameBundle.ResolveResource("shared.resS")).IsEqualTo(resource);
+	}
+
+	[Test]
+	public async Task ResourcePathFixingRecognizesArchivePrefixWithoutCaseSensitivity()
+	{
+		await Assert.That(SpecialFileNames.FixResourcePath("ARCHIVE:/textures/day/shared.resS")).IsEqualTo("shared.resS");
+		await Assert.That(SpecialFileNames.FixResourcePath("archive:/textures\\day\\shared.resS")).IsEqualTo("shared.resS");
+	}
+
+	[Test]
 	public async Task ResourceResolutionIsAbleToFindFilesWithCapitalLetters()
 	{
 		const string name = "ResourceName.resS";

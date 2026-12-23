@@ -1,0 +1,41 @@
+System : System Tester
+System : System Version: Microsoft Windows NT 10.0.19044.0
+System : Operating System: Windows x64
+System : AssetRipper Version: 2.0.0.0
+System : AssetRipper Build Type: Debug Compiled
+System : UTC Current Time: Wed Dec 23 06:54:54 UTC 2026
+System : UTC Compile Time: Unknown
+
+General : Configuration Settings:
+General : ExportRootPath: C:\Users\KawaiRina\Documents\GitHub\AssetRipper\Source\0Bins\AssetRipper.Tools.SystemTester\Debug\Ripped
+General : ScriptContentLevel: Level2
+General : StreamingAssetsMode: Extract
+General : DefaultVersion: 0.0.0a0
+General : TargetVersion: 0.0.0a0
+General : EnablePrefabOutlining: False
+General : EnableStaticMeshSeparation: True
+General : EnableAssetDeduplication: False
+General : BundledAssetsExportMode: DirectExport
+General : AudioExportFormat: Default
+General : ImageExportFormat: Png
+General : LightmapTextureExportFormat: Yaml
+General : ScriptExportMode: Hybrid
+General : ScriptLanguageVersion: AutoSafe
+General : ShaderExportMode: Dummy
+General : SpriteExportMode: Yaml
+General : TextExportMode: Parse
+General : ExportUnreadableAssets: False
+General : PreferOriginalTextureExtension: True
+Import : Attempting to read files from C:\Users\KAWAIR~1\AppData\Local\Temp\welfare_lzham_audit_e180cec748bb40aeaef633ccce180f50\welfare__qqjiaqun_guanggao.ab
+Import : Game file 'welfare__qqjiaqun_guanggao.ab' has been found
+Import : Mixed game structure has been found at C:\Users\KAWAIR~1\AppData\Local\Temp\welfare_lzham_audit_e180cec748bb40aeaef633ccce180f50\welfare__qqjiaqun_guanggao.ab
+Import : Files use the 'Unknown' scripting backend.
+Import [Warning] : The game structure processor could not find any valid assets.
+Import : Finished reading files
+Export : Starting export
+Export : Attempting to export assets to C:\Users\KawaiRina\Documents\GitHub\AssetRipper\Source\0Bins\AssetRipper.Tools.SystemTester\Debug\Ripped...
+Export : Game files have these Unity versions: 
+Export : Exporting to Unity version 0.0.0a0
+Export : Finished exporting assets
+Export : Saving game assemblies...
+Export : Finished post-export

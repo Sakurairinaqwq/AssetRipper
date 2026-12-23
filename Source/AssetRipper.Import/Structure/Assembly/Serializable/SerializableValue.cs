@@ -537,11 +537,17 @@ public record struct SerializableValue([property: DebuggerBrowsable(DebuggerBrow
 					case PrimitiveType.MapPair:
 						{
 							int count = reader.ReadInt32();
+							if (count < 0)
+							{
+								throw new InvalidDataException($"When reading field {etalon.Name}, pair array count cannot be negative: {count}.");
+							}
 
 							long remainingBytes = reader.Length - reader.Position;
-							if (remainingBytes < count)
+							long minimumPairSize = Math.Max(1, GetMinimumSerializedSize(etalon.Type));
+							long minimumRequiredBytes = SaturatingMultiply(count, minimumPairSize);
+							if (remainingBytes < minimumRequiredBytes)
 							{
-								throw new EndOfStreamException($"When reading field {etalon.Name}, Stream only has {remainingBytes} bytes remaining, so {count} pair elements of type {etalon.Type.Name} cannot be read.");
+								throw new EndOfStreamException($"When reading field {etalon.Name}, Stream only has {remainingBytes} bytes remaining, but at least {minimumRequiredBytes} bytes are required for {count} pair elements of type {etalon.Type.Name}.");
 							}
 							SerializablePair[] pairs = CreateArray<SerializablePair>(count);
 
@@ -558,7 +564,8 @@ public record struct SerializableValue([property: DebuggerBrowsable(DebuggerBrow
 					case PrimitiveType.Complex:
 						{
 							int count = reader.ReadInt32();
-							ThrowIfNotEnoughSpaceToReadArray(reader, etalon, count);
+							long minimumElementSize = Math.Max(1, GetMinimumSerializedSize(etalon.Type));
+							ThrowIfNotEnoughSpaceToReadArray(reader, etalon, count, minimumElementSize);
 
 							IUnityAssetBase[] structures = CreateArray<IUnityAssetBase>(count);
 							for (int i = 0; i < count; i++)
@@ -617,13 +624,16 @@ public record struct SerializableValue([property: DebuggerBrowsable(DebuggerBrow
 					case PrimitiveType.Complex:
 						{
 							int outerCount = reader.ReadInt32();
-							ThrowIfNotEnoughSpaceToReadArray(reader, etalon, outerCount);
+							// Every outer element begins with an Int32 inner count, so validate
+							// that minimum payload before allocating the outer array.
+							ThrowIfNotEnoughSpaceToReadArray(reader, etalon, outerCount, sizeof(int));
 							IUnityAssetBase[][] result = CreateArray<IUnityAssetBase[]>(outerCount);
 
 							for (int i = 0; i < outerCount; i++)
 							{
 								int innerCount = reader.ReadInt32();
-								ThrowIfNotEnoughSpaceToReadArray(reader, etalon, innerCount);
+								long minimumElementSize = Math.Max(1, GetMinimumSerializedSize(etalon.Type));
+								ThrowIfNotEnoughSpaceToReadArray(reader, etalon, innerCount, minimumElementSize);
 
 								IUnityAssetBase[] structures = CreateArray<IUnityAssetBase>(innerCount);
 								for (int j = 0; j < innerCount; j++)
@@ -670,14 +680,69 @@ public record struct SerializableValue([property: DebuggerBrowsable(DebuggerBrow
 		}
 	}
 
-	private static void ThrowIfNotEnoughSpaceToReadArray(EndianSpanReader reader, SerializableType.Field etalon, int count)
+	private static void ThrowIfNotEnoughSpaceToReadArray(EndianSpanReader reader, SerializableType.Field etalon, int count, long minimumElementSize = 1)
 	{
-		long remainingBytes = reader.Length - reader.Position;
-		if (remainingBytes < count)
+		if (count < 0)
 		{
-			throw new EndOfStreamException($"When reading field {etalon.Name}, Stream only has {remainingBytes} bytes remaining, so {count} complex elements of type {etalon.Type.Name} cannot be read.");
+			throw new InvalidDataException($"When reading field {etalon.Name}, array count cannot be negative: {count}.");
+		}
+		if (minimumElementSize < 0)
+		{
+			throw new ArgumentOutOfRangeException(nameof(minimumElementSize), minimumElementSize, "Minimum array element size cannot be negative.");
+		}
+
+		long remainingBytes = reader.Length - reader.Position;
+		long minimumRequiredBytes = SaturatingMultiply(count, minimumElementSize);
+		if (remainingBytes < minimumRequiredBytes)
+		{
+			throw new EndOfStreamException($"When reading field {etalon.Name}, Stream only has {remainingBytes} bytes remaining, but at least {minimumRequiredBytes} bytes are required for {count} complex elements of type {etalon.Type.Name}.");
 		}
 	}
+
+	private static long GetMinimumSerializedSize(SerializableType type)
+	{
+		return GetMinimumSerializedSize(type, new HashSet<SerializableType>(ReferenceEqualityComparer.Instance));
+	}
+
+	private static long GetMinimumSerializedSize(SerializableType type, HashSet<SerializableType> activeTypes)
+	{
+		int fixedSize = type.Type.GetSize();
+		if (fixedSize >= 0)
+		{
+			return fixedSize;
+		}
+		if (type.Type == PrimitiveType.String)
+		{
+			return sizeof(int);
+		}
+		if (!activeTypes.Add(type))
+		{
+			// A recursive edge has no positive guaranteed byte size, so zero is a safe lower bound.
+			return 0;
+		}
+
+		try
+		{
+			long minimumSize = 0;
+			foreach (SerializableType.Field field in type.Fields)
+			{
+				long fieldSize = field.ArrayDepth > 0
+					? sizeof(int)
+					: field.ArrayDepth < 0 ? 0 : GetMinimumSerializedSize(field.Type, activeTypes);
+				minimumSize = SaturatingAdd(minimumSize, fieldSize);
+			}
+			return minimumSize;
+		}
+		finally
+		{
+			activeTypes.Remove(type);
+		}
+	}
+
+	private static long SaturatingAdd(long left, long right) => right > long.MaxValue - left ? long.MaxValue : left + right;
+
+	private static long SaturatingMultiply(long left, long right) =>
+		right != 0 && left > long.MaxValue / right ? long.MaxValue : left * right;
 
 	public readonly void Write(AssetWriter writer, in SerializableType.Field etalon)
 	{
@@ -798,7 +863,67 @@ public record struct SerializableValue([property: DebuggerBrowsable(DebuggerBrow
 				}
 				break;
 			case 2:
-				throw new NotImplementedException();
+				switch (etalon.Type.Type)
+				{
+					case PrimitiveType.Bool:
+						WriteArrayArray(writer, AsBooleanArrayArray, static (target, value) => target.Write(value));
+						break;
+					case PrimitiveType.Char:
+						WriteArrayArray(writer, AsCharArrayArray, static (target, value) => target.Write((ushort)value));
+						break;
+					case PrimitiveType.SByte:
+						WriteArrayArray(writer, AsSByteArrayArray, static (target, value) => target.Write(unchecked((byte)value)));
+						break;
+					case PrimitiveType.Byte:
+						WriteArrayArray(writer, AsByteArrayArray, static (target, value) => target.Write(value));
+						break;
+					case PrimitiveType.Short:
+						WriteArrayArray(writer, AsInt16ArrayArray, static (target, value) => target.Write(value));
+						break;
+					case PrimitiveType.UShort:
+						WriteArrayArray(writer, AsUInt16ArrayArray, static (target, value) => target.Write(value));
+						break;
+					case PrimitiveType.Int:
+						WriteArrayArray(writer, AsInt32ArrayArray, static (target, value) => target.Write(value));
+						break;
+					case PrimitiveType.UInt:
+						WriteArrayArray(writer, AsUInt32ArrayArray, static (target, value) => target.Write(value));
+						break;
+					case PrimitiveType.Long:
+						WriteArrayArray(writer, AsInt64ArrayArray, static (target, value) => target.Write(value));
+						break;
+					case PrimitiveType.ULong:
+						WriteArrayArray(writer, AsUInt64ArrayArray, static (target, value) => target.Write(value));
+						break;
+					case PrimitiveType.Single:
+						WriteArrayArray(writer, AsSingleArrayArray, static (target, value) => target.Write(value));
+						break;
+					case PrimitiveType.Double:
+						WriteArrayArray(writer, AsDoubleArrayArray, static (target, value) => target.Write(value));
+						break;
+					case PrimitiveType.String:
+						WriteStringArrayArray(writer, AsStringArrayArray);
+						break;
+					case PrimitiveType.Complex:
+						IUnityAssetBase[][] structures = AsAssetArrayArray;
+						writer.Write(structures.Length);
+						foreach (IUnityAssetBase[] inner in structures)
+						{
+							writer.WriteAssetArray(inner ?? []);
+							if (etalon.Align)
+							{
+								writer.AlignStream();
+							}
+						}
+						break;
+					default:
+						throw new NotSupportedException(etalon.Type.Type.ToString());
+				}
+				if (writer.AssetCollection.Version.GreaterThanOrEquals(2017))
+				{
+					writer.AlignStream();
+				}
+				break;
 			default:
 				throw new NotSupportedException(etalon.ArrayDepth.ToString());
 		}
@@ -946,7 +1071,54 @@ public record struct SerializableValue([property: DebuggerBrowsable(DebuggerBrow
 				}
 				break;
 			case 2:
-				throw new NotImplementedException();
+				switch (etalon.Type.Type)
+				{
+					case PrimitiveType.Bool:
+						VisitPrimitiveArrayArray(walker, AsBooleanArrayArray);
+						break;
+					case PrimitiveType.Char:
+						VisitPrimitiveArrayArray(walker, AsCharArrayArray);
+						break;
+					case PrimitiveType.SByte:
+						VisitPrimitiveArrayArray(walker, AsSByteArrayArray);
+						break;
+					case PrimitiveType.Byte:
+						VisitPrimitiveArrayArray(walker, AsByteArrayArray);
+						break;
+					case PrimitiveType.Short:
+						VisitPrimitiveArrayArray(walker, AsInt16ArrayArray);
+						break;
+					case PrimitiveType.UShort:
+						VisitPrimitiveArrayArray(walker, AsUInt16ArrayArray);
+						break;
+					case PrimitiveType.Int:
+						VisitPrimitiveArrayArray(walker, AsInt32ArrayArray);
+						break;
+					case PrimitiveType.UInt:
+						VisitPrimitiveArrayArray(walker, AsUInt32ArrayArray);
+						break;
+					case PrimitiveType.Long:
+						VisitPrimitiveArrayArray(walker, AsInt64ArrayArray);
+						break;
+					case PrimitiveType.ULong:
+						VisitPrimitiveArrayArray(walker, AsUInt64ArrayArray);
+						break;
+					case PrimitiveType.Single:
+						VisitPrimitiveArrayArray(walker, AsSingleArrayArray);
+						break;
+					case PrimitiveType.Double:
+						VisitPrimitiveArrayArray(walker, AsDoubleArrayArray);
+						break;
+					case PrimitiveType.String:
+						VisitPrimitiveArrayArray(walker, AsStringArrayArray);
+						break;
+					case PrimitiveType.Complex:
+						VisitAssetArrayArray(walker, AsAssetArrayArray);
+						break;
+					default:
+						throw new NotSupportedException(etalon.Type.Type.ToString());
+				}
+				break;
 			default:
 				throw new NotSupportedException(etalon.ArrayDepth.ToString());
 		}
@@ -975,6 +1147,124 @@ public record struct SerializableValue([property: DebuggerBrowsable(DebuggerBrow
 		}
 	}
 
+	private static void VisitPrimitiveArrayArray<T>(AssetWalker walker, T[][] array) where T : notnull
+	{
+		if (walker.EnterList(array))
+		{
+			for (int i = 0; i < array.Length; i++)
+			{
+				VisitPrimitiveArray(walker, array[i] ?? []);
+				if (i + 1 < array.Length)
+				{
+					walker.DivideList(array);
+				}
+			}
+			walker.ExitList(array);
+		}
+	}
+
+	private static void VisitAssetArrayArray(AssetWalker walker, IUnityAssetBase[][] array)
+	{
+		if (walker.EnterList(array))
+		{
+			for (int i = 0; i < array.Length; i++)
+			{
+				IUnityAssetBase[] inner = array[i] ?? [];
+				if (walker.EnterList(inner))
+				{
+					for (int j = 0; j < inner.Length; j++)
+					{
+						inner[j].WalkEditor(walker);
+						if (j + 1 < inner.Length)
+						{
+							walker.DivideList(inner);
+						}
+					}
+					walker.ExitList(inner);
+				}
+				if (i + 1 < array.Length)
+				{
+					walker.DivideList(array);
+				}
+			}
+			walker.ExitList(array);
+		}
+	}
+
+	private static void WriteArrayArray<T>(AssetWriter writer, T[][] array, Action<AssetWriter, T> writeValue)
+	{
+		writer.Write(array.Length);
+		foreach (T[] inner in array)
+		{
+			T[] values = inner ?? [];
+			writer.Write(values.Length);
+			foreach (T value in values)
+			{
+				writeValue(writer, value);
+			}
+			if (writer.AssetCollection.Version.GreaterThanOrEquals(2017))
+			{
+				writer.AlignStream();
+			}
+		}
+	}
+
+	private static void WriteStringArrayArray(AssetWriter writer, Utf8String[][] array)
+	{
+		writer.Write(array.Length);
+		foreach (Utf8String[] inner in array)
+		{
+			Utf8String[] values = inner ?? [];
+			writer.Write(values.Length);
+			foreach (Utf8String value in values)
+			{
+				writer.Write(value);
+				writer.AlignStream();
+			}
+			if (writer.AssetCollection.Version.GreaterThanOrEquals(2017))
+			{
+				writer.AlignStream();
+			}
+		}
+	}
+
+	private static T[][] CopyArrayArray<T>(object? source)
+	{
+		if (source is not T[][] sourceArray)
+		{
+			return [];
+		}
+		T[][] result = new T[sourceArray.Length][];
+		for (int i = 0; i < result.Length; i++)
+		{
+			result[i] = sourceArray[i]?.ToArray() ?? [];
+		}
+		return result;
+	}
+
+	private static IUnityAssetBase[][] CopyAssetArrayArray(object? source, SerializableType type, int depth, PPtrConverter converter)
+	{
+		if (source is not IUnityAssetBase[][] sourceArray)
+		{
+			return [];
+		}
+
+		IUnityAssetBase[][] result = new IUnityAssetBase[sourceArray.Length][];
+		for (int i = 0; i < result.Length; i++)
+		{
+			IUnityAssetBase[] sourceInner = sourceArray[i] ?? [];
+			IUnityAssetBase[] inner = new IUnityAssetBase[sourceInner.Length];
+			for (int j = 0; j < inner.Length; j++)
+			{
+				IUnityAssetBase value = type.CreateInstance(depth + 1, converter.TargetCollection.Version);
+				value.CopyValues(sourceInner[j], converter);
+				inner[j] = value;
+			}
+			result[i] = inner;
+		}
+		return result;
+	}
+
 	internal void CopyValues(SerializableValue source, int depth, in SerializableType.Field etalon, PPtrConverter converter)
 	{
 		switch (etalon.ArrayDepth)
@@ -982,6 +1272,14 @@ public record struct SerializableValue([property: DebuggerBrowsable(DebuggerBrow
 			case 0:
 				if (etalon.Type.Type == PrimitiveType.Complex)
 				{
+					// The data field's declared type is only a placeholder. Its runtime
+					// layout belongs to the referenced object and must survive cloning.
+					if (etalon.Type == ManagedReferenceTypes.ReferencedObjectData && source.CValue is IDeepCloneable referencedData)
+					{
+						PValue = default;
+						CValue = referencedData.DeepClone(converter);
+						break;
+					}
 					IUnityAssetBase thisStructure = etalon.Type.CreateInstance(depth + 1, converter.TargetCollection.Version);
 					if (source.CValue is IUnityAssetBase sourceStructure)
 					{
@@ -1030,7 +1328,7 @@ public record struct SerializableValue([property: DebuggerBrowsable(DebuggerBrow
 						break;
 					case PrimitiveType.SByte:
 						{
-							ReadOnlySpan<byte> span = source.CValue as byte[];
+							ReadOnlySpan<sbyte> span = source.CValue as sbyte[];
 							CValue = span.ToArray();
 						}
 						break;
@@ -1140,7 +1438,55 @@ public record struct SerializableValue([property: DebuggerBrowsable(DebuggerBrow
 				}
 				break;
 			case 2:
-				throw new NotImplementedException();
+				PValue = default;
+				switch (etalon.Type.Type)
+				{
+					case PrimitiveType.Bool:
+						CValue = CopyArrayArray<bool>(source.CValue);
+						break;
+					case PrimitiveType.Char:
+						CValue = CopyArrayArray<char>(source.CValue);
+						break;
+					case PrimitiveType.SByte:
+						CValue = CopyArrayArray<sbyte>(source.CValue);
+						break;
+					case PrimitiveType.Byte:
+						CValue = CopyArrayArray<byte>(source.CValue);
+						break;
+					case PrimitiveType.Short:
+						CValue = CopyArrayArray<short>(source.CValue);
+						break;
+					case PrimitiveType.UShort:
+						CValue = CopyArrayArray<ushort>(source.CValue);
+						break;
+					case PrimitiveType.Int:
+						CValue = CopyArrayArray<int>(source.CValue);
+						break;
+					case PrimitiveType.UInt:
+						CValue = CopyArrayArray<uint>(source.CValue);
+						break;
+					case PrimitiveType.Long:
+						CValue = CopyArrayArray<long>(source.CValue);
+						break;
+					case PrimitiveType.ULong:
+						CValue = CopyArrayArray<ulong>(source.CValue);
+						break;
+					case PrimitiveType.Single:
+						CValue = CopyArrayArray<float>(source.CValue);
+						break;
+					case PrimitiveType.Double:
+						CValue = CopyArrayArray<double>(source.CValue);
+						break;
+					case PrimitiveType.String:
+						CValue = CopyArrayArray<Utf8String>(source.CValue);
+						break;
+					case PrimitiveType.Complex:
+						CValue = CopyAssetArrayArray(source.CValue, etalon.Type, depth, converter);
+						break;
+					default:
+						throw new NotSupportedException(etalon.Type.Type.ToString());
+				}
+				break;
 			default:
 				throw new NotSupportedException(etalon.ArrayDepth.ToString());
 		}
@@ -1171,7 +1517,7 @@ public record struct SerializableValue([property: DebuggerBrowsable(DebuggerBrow
 				PrimitiveType.ULong => Array.Empty<ulong>(),
 				PrimitiveType.Single => Array.Empty<float>(),
 				PrimitiveType.Double => Array.Empty<double>(),
-				PrimitiveType.String => Array.Empty<string>(),
+				PrimitiveType.String => Array.Empty<Utf8String>(),
 				PrimitiveType.Complex => Array.Empty<IUnityAssetBase>(),
 				PrimitiveType.Pair or PrimitiveType.MapPair => Array.Empty<SerializablePair>(),
 				_ => throw new NotSupportedException(etalon.Type.Type.ToString()),
@@ -1202,7 +1548,22 @@ public record struct SerializableValue([property: DebuggerBrowsable(DebuggerBrow
 	{
 		if (etalon.Type.Type == PrimitiveType.Complex)
 		{
-			if (etalon.IsArray)
+			if (etalon.ArrayDepth == 2)
+			{
+				IUnityAssetBase[][] structures = AsAssetArrayArray;
+				for (int i = 0; i < structures.Length; i++)
+				{
+					IUnityAssetBase[] inner = structures[i] ?? [];
+					for (int j = 0; j < inner.Length; j++)
+					{
+						foreach ((string path, PPtr pptr) in inner[j].FetchDependencies())
+						{
+							yield return ($"{etalon.Name}[{i}][{j}].{path}", pptr);
+						}
+					}
+				}
+			}
+			else if (etalon.ArrayDepth == 1)
 			{
 				IUnityAssetBase[] structures = (IUnityAssetBase[])CValue;
 				for (int i = 0; i < structures.Length; i++)

@@ -10,7 +10,7 @@ static class Program
 {
 	private const string TestsDirectory = "../../Tests";
 
-	static void Main(string[] args)
+	static int Main(string[] args)
 	{
 		Logger.Add(new ConsoleLogger(true));
 		Logger.Add(new FileLogger("AssetRipper.Tools.SystemTester.log"));
@@ -19,23 +19,33 @@ static class Program
 
 		if (args.Length == 0)
 		{
-			RunTests();
-			Console.ReadLine();
+			bool success = RunTests();
+			if (!Console.IsInputRedirected)
+			{
+				Console.ReadLine();
+			}
+			return success ? 0 : 1;
 		}
-		else
+		try
 		{
 			Rip(args, Path.Join(AppContext.BaseDirectory, "Ripped"));
+			return 0;
+		}
+		catch (Exception ex)
+		{
+			Logger.Error(ex);
+			return 1;
 		}
 	}
 
-	static void RunTests()
+	static bool RunTests()
 	{
 		if (!Directory.Exists(TestsDirectory))
 		{
 			Logger.Log(LogType.Warning, LogCategory.General, "Tests folder did not exist. Creating...");
 			Directory.CreateDirectory(TestsDirectory);
 			Logger.Info(LogCategory.General, "Created. Program will now exit.");
-			return;
+			return false;
 		}
 
 		Logger.Info(LogCategory.General, $"Running tests in {Path.GetFullPath(TestsDirectory)}");
@@ -65,7 +75,7 @@ static class Program
 					{
 						string[] inputFiles = Directory.GetFiles(inputPath);
 						string[] inputDirectories = Directory.GetDirectories(inputPath);
-						string[] inputPaths = Combine(inputFiles, inputDirectories);
+						string[] inputPaths = [.. inputFiles, .. inputDirectories];
 						string outputPath = Path.Join(testPath, "Output");
 						Rip(inputPaths, outputPath);
 						Logger.Info(LogCategory.General, $"Completed test: '{testName}' for Unity version: '{versionName}'");
@@ -100,6 +110,7 @@ static class Program
 				Logger.Info(LogCategory.General, $"\t{version,-12} {test}");
 			}
 		}
+		return numSuccessful > 0 && numSuccessful == numTests;
 	}
 
 	private static void Rip(string[] inputPaths, string outputPath)
@@ -107,7 +118,11 @@ static class Program
 		FullConfiguration settings = new();
 		settings.LogConfigurationValues();
 		ExportHandler exportHandler = new(settings);
-		GameData gameData = exportHandler.LoadAndProcess(inputPaths, LocalFileSystem.Instance);
+		using GameData gameData = exportHandler.LoadAndProcess(inputPaths, LocalFileSystem.Instance);
+		if (!gameData.GameBundle.HasAnyAssetCollections())
+		{
+			throw new InvalidDataException("No Unity asset collections were loaded. Existing output was preserved.");
+		}
 		PrepareExportDirectory(outputPath);
 		exportHandler.Export(gameData, outputPath, LocalFileSystem.Instance);
 	}
@@ -121,20 +136,4 @@ static class Program
 		}
 	}
 
-	private static T[] Combine<T>(T[] array1, T[] array2)
-	{
-		ArgumentNullException.ThrowIfNull(array1);
-		ArgumentNullException.ThrowIfNull(array2);
-
-		T[] result = new T[array1.Length + array2.Length];
-		for (int i = 0; i < array1.Length; i++)
-		{
-			result[i] = array1[i];
-		}
-		for (int j = 0; j < array2.Length; j++)
-		{
-			result[j + array1.Length] = array2[j];
-		}
-		return result;
-	}
 }

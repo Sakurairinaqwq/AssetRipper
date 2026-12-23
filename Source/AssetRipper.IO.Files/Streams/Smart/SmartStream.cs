@@ -99,6 +99,10 @@ public sealed partial class SmartStream : Stream
 	public SmartStream CreatePartial(long offset, long size)
 	{
 		ThrowIfNull();
+		if (offset < 0 || size < 0 || offset > Stream.Length || size > Stream.Length - offset)
+		{
+			throw new ArgumentOutOfRangeException(nameof(offset), "The requested partial stream range is outside the source stream.");
+		}
 
 		// Create a partial stream if the base stream is compatible with RandomAccessStream.
 		RandomAccessStream? partialStream = Stream switch
@@ -109,7 +113,7 @@ public sealed partial class SmartStream : Stream
 			// branch case
 			RandomAccessStream parentPartial => new RandomAccessStream(
 				parentPartial.Parent,
-				parentPartial.BaseOffset + offset,
+				checked(parentPartial.BaseOffset + offset),
 				size),
 
 			// incompatible
@@ -122,11 +126,21 @@ public sealed partial class SmartStream : Stream
 		}
 
 		// Copy otherwise.
+		if (size > Array.MaxLength)
+		{
+			throw new ArgumentOutOfRangeException(nameof(size), "A copied partial stream cannot exceed the maximum array length.");
+		}
 		byte[] buffer = new byte[(int)size];
 		long initialPosition = Stream.Position;
-		Stream.Position = offset;
-		Stream.ReadExactly(buffer);
-		Stream.Position = initialPosition;
+		try
+		{
+			Stream.Position = offset;
+			Stream.ReadExactly(buffer);
+		}
+		finally
+		{
+			Stream.Position = initialPosition;
+		}
 		return SmartStream.CreateMemory(buffer);
 	}
 

@@ -29,14 +29,14 @@ internal sealed class SerializedWriter : EndianWriter
 		}
 	}
 
-	public void WriteObjectInfoArray(ObjectInfo[] array)
+	public void WriteObjectInfoArray(ObjectInfo[] array, bool longFileID)
 	{
 		Write(array.Length);
 
 		long byteStart = 0;
 		foreach (ObjectInfo objectInfo in array)
 		{
-			objectInfo.Write(this, byteStart);
+			objectInfo.Write(this, byteStart, longFileID);
 			byteStart += objectInfo.ObjectData.Length;
 
 			// each object data must be aligned to 8 bytes

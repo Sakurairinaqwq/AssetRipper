@@ -1,5 +1,6 @@
 ﻿using AssetRipper.Assets.Collections;
 using AssetRipper.Assets.Generics;
+using AssetRipper.Import.Logging;
 using AssetRipper.SourceGenerated.Classes.ClassID_1101;
 using AssetRipper.SourceGenerated.Classes.ClassID_1102;
 using AssetRipper.SourceGenerated.Classes.ClassID_1107;
@@ -30,18 +31,33 @@ public static class VirtualAnimationFactory
 
 	private static Utf8String AnimatorStateName { get; } = new Utf8String("New State");
 
-	private static IMotion? CreateMotion(ProcessedAssetCollection virtualFile, IAnimatorController controller, IStateConstant stateConstant, int nodeIndex)
+	private static IMotion? CreateMotion(ProcessedAssetCollection virtualFile, IAnimatorController controller, IStateConstant stateConstant, int nodeIndex, HashSet<int>? activeNodes = null)
 	{
 		if (stateConstant.BlendTreeConstantArray.Count == 0)
 		{
 			return default; // null Motion
 		}
-		else
+
+		IBlendTreeConstant treeConstant = stateConstant.GetBlendTree();
+		if ((uint)nodeIndex >= (uint)treeConstant.NodeArray.Count)
 		{
-			IBlendTreeNodeConstant node = stateConstant.GetBlendTree().NodeArray[nodeIndex].Data;
+			Logger.Warning(LogCategory.Processing, $"AnimatorController state motion references missing blend tree node index {nodeIndex}.");
+			return default;
+		}
+
+		activeNodes ??= new HashSet<int>();
+		if (!activeNodes.Add(nodeIndex))
+		{
+			Logger.Warning(LogCategory.Processing, $"AnimatorController blend tree contains a cycle at node index {nodeIndex}.");
+			return default;
+		}
+
+		try
+		{
+			IBlendTreeNodeConstant node = treeConstant.NodeArray[nodeIndex].Data;
 			if (node.IsBlendTree())
 			{
-				return CreateBlendTree(virtualFile, controller, stateConstant, nodeIndex); // BlendTree Motion
+				return CreateBlendTree(virtualFile, controller, stateConstant, nodeIndex, activeNodes); // BlendTree Motion
 			}
 			else
 			{
@@ -64,8 +80,12 @@ public static class VirtualAnimationFactory
 					clipIndex = unchecked((int)node.ClipID);
 				}
 
-				if (clipIndex == -1)
+				if (clipIndex < 0 || clipIndex >= controller.AnimationClipsP.Count)
 				{
+					if (clipIndex >= 0)
+					{
+						Logger.Warning(LogCategory.Processing, $"AnimatorController '{controller.Name}' state motion references missing animation clip index {clipIndex}.");
+					}
 					return default; // null Motion
 				}
 				else
@@ -74,9 +94,13 @@ public static class VirtualAnimationFactory
 				}
 			}
 		}
+		finally
+		{
+			activeNodes.Remove(nodeIndex);
+		}
 	}
 
-	private static IBlendTree CreateBlendTree(ProcessedAssetCollection virtualFile, IAnimatorController controller, IStateConstant state, int nodeIndex)
+	private static IBlendTree CreateBlendTree(ProcessedAssetCollection virtualFile, IAnimatorController controller, IStateConstant state, int nodeIndex, HashSet<int> activeNodes)
 	{
 		IBlendTree blendTree = virtualFile.CreateBlendTree();
 		blendTree.HideFlagsE = HideFlags.HideInHierarchy;
@@ -88,16 +112,16 @@ public static class VirtualAnimationFactory
 		blendTree.Childs.Capacity = node.ChildIndices.Count;
 		for (int i = 0; i < node.ChildIndices.Count; i++)
 		{
-			AddAndInitializeNewChild(virtualFile, controller, state, blendTree, nodeIndex, i);
+			AddAndInitializeNewChild(virtualFile, controller, state, blendTree, nodeIndex, i, activeNodes);
 		}
 
 		if (node.BlendEventID != uint.MaxValue)
 		{
-			blendTree.BlendParameter = controller.TOS[node.BlendEventID];
+			blendTree.BlendParameter = GetTosString(controller.TOS, node.BlendEventID);
 		}
 		if (node.BlendEventYID != uint.MaxValue)
 		{
-			blendTree.BlendParameterY = controller.TOS[node.BlendEventYID];
+			blendTree.BlendParameterY = GetTosString(controller.TOS, node.BlendEventYID);
 		}
 		blendTree.MinThreshold = node.GetMinThreshold();
 		blendTree.MaxThreshold = node.GetMaxThreshold();
@@ -115,17 +139,23 @@ public static class VirtualAnimationFactory
 		return blendTree;
 	}
 
-	private static IChildMotion AddAndInitializeNewChild(ProcessedAssetCollection virtualFile, IAnimatorController controller, IStateConstant state, IBlendTree tree, int nodeIndex, int childIndex)
+	private static IChildMotion AddAndInitializeNewChild(ProcessedAssetCollection virtualFile, IAnimatorController controller, IStateConstant state, IBlendTree tree, int nodeIndex, int childIndex, HashSet<int> activeNodes)
 	{
 		IChildMotion childMotion = tree.Childs.AddNew();
 		IBlendTreeConstant treeConstant = state.GetBlendTree();
 		IBlendTreeNodeConstant node = treeConstant.NodeArray[nodeIndex].Data;
-		int childNodeIndex = (int)node.ChildIndices[childIndex];
+		uint childNodeIndexValue = node.ChildIndices[childIndex];
+		if (childNodeIndexValue >= (uint)treeConstant.NodeArray.Count)
+		{
+			Logger.Warning(LogCategory.Processing, $"AnimatorController blend tree child #{childIndex} references missing node index {childNodeIndexValue}.");
+			return childMotion;
+		}
+		int childNodeIndex = (int)childNodeIndexValue;
 		// https://github.com/AssetRipper/AssetRipper/issues/1566
 		// Strangely, some BlendTree nodes have the same index as the child node index.
 		// In the case of the above issue, both indices were 0.
 		IMotion? motion = nodeIndex != childNodeIndex
-			? CreateMotion(virtualFile, controller, state, childNodeIndex)
+			? CreateMotion(virtualFile, controller, state, childNodeIndex, activeNodes)
 			: null; // tree might be more accurate here since the indices are the same, but it doesn't make sense for a BlendTree to be a child of itself.
 
 		childMotion.Motion.SetAsset(tree.Collection, motion);
@@ -141,7 +171,9 @@ public static class VirtualAnimationFactory
 		}
 		else
 		{
-			childMotion.TimeScale = 1 / childNode.Duration;
+			childMotion.TimeScale = childNode.Duration > 0 && float.IsFinite(childNode.Duration)
+				? 1 / childNode.Duration
+				: 1;
 			childMotion.Mirror = childNode.Mirror;
 		}
 		childMotion.CycleOffset = childNode.CycleOffset;
@@ -150,7 +182,7 @@ public static class VirtualAnimationFactory
 		childMotion.Position?.CopyValues(node.GetPosition(childIndex));
 		if (node.TryGetDirectBlendParameter(childIndex, out uint directID))
 		{
-			childMotion.DirectBlendParameter = controller.TOS[directID];
+			childMotion.DirectBlendParameter = GetTosString(controller.TOS, directID);
 		}
 
 		return childMotion;
@@ -222,11 +254,11 @@ public static class VirtualAnimationFactory
 			animatorState.MotionsP.Add(motion);
 		}
 
-		animatorState.Tag = tos[stateConstant.TagID];
-		animatorState.SpeedParameter = tos[stateConstant.SpeedParamID];
-		animatorState.MirrorParameter = tos[stateConstant.MirrorParamID];
-		animatorState.CycleOffsetParameter = tos[stateConstant.CycleOffsetParamID];
-		animatorState.TimeParameter = tos[stateConstant.TimeParamID];
+		animatorState.Tag = GetTosString(tos, stateConstant.TagID);
+		animatorState.SpeedParameter = GetTosString(tos, stateConstant.SpeedParamID);
+		animatorState.MirrorParameter = GetTosString(tos, stateConstant.MirrorParamID);
+		animatorState.CycleOffsetParameter = GetTosString(tos, stateConstant.CycleOffsetParamID);
+		animatorState.TimeParameter = GetTosString(tos, stateConstant.TimeParamID);
 
 		return animatorState;
 	}
@@ -256,13 +288,13 @@ public static class VirtualAnimationFactory
 			{
 				IAnimatorCondition condition = animatorStateTransition.Conditions.AddNew();
 				condition.ConditionMode = (int)conditionConstant.ConditionModeE;
-				condition.ConditionEvent = TOS[conditionConstant.EventID];
+				condition.ConditionEvent = GetTosString(TOS, conditionConstant.EventID);
 				condition.EventTreshold = conditionConstant.EventThreshold;
 				condition.ExitTime = conditionConstant.ExitTime;
 			}
 		}
 
-		animatorStateTransition.Name = TOS[Transition.UserID];
+		animatorStateTransition.Name = GetTosString(TOS, Transition.UserID);
 
 		animatorStateTransition.Atomic = Transition.Atomic;
 		animatorStateTransition.TransitionDuration = Transition.TransitionDuration;
@@ -290,11 +322,14 @@ public static class VirtualAnimationFactory
 			{
 				IAnimatorCondition condition = animatorTransition.Conditions.AddNew();
 				condition.ConditionMode = (int)conditionConstant.ConditionModeE;
-				condition.ConditionEvent = TOS[conditionConstant.EventID];
+				condition.ConditionEvent = GetTosString(TOS, conditionConstant.EventID);
 				condition.EventTreshold = conditionConstant.EventThreshold;
 			}
 		}
 
 		return animatorTransition;
 	}
+
+	private static Utf8String GetTosString(AssetDictionary<uint, Utf8String> tos, uint id) =>
+		tos.TryGetValue(id, out Utf8String? value) ? value : Utf8String.Empty;
 }

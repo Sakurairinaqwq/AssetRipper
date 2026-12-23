@@ -10,6 +10,6 @@ public class FlowMappingTests
 			{ "x", 2 },
 			{ "y", 3 }
 		};
-		await Assert.That(mappingNode.EmitToString()).IsEqualTo("{x: 2, y: 3}");
+		await Assert.That(mappingNode.EmitToString()).IsEqualTo("{x: 2, 'y': 3}");
 	}
 }

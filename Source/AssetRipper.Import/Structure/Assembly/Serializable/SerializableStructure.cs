@@ -55,10 +55,18 @@ public sealed class SerializableStructure : UnityAssetBase, IDeepCloneable
 
 	public void Write(AssetWriter writer)
 	{
-		if (Type == ManagedReferenceTypes.Registry && this[ManagedReferenceTypes.VersionFieldName].AsInt32 == ManagedReferenceRegistryReader.FramedFormat)
+		if (Type == ManagedReferenceTypes.Registry)
 		{
-			ManagedReferenceRegistryReader.WriteFrame(writer, this[ManagedReferenceTypes.ReferenceIdsFieldName].AsAssetArray);
-			return;
+			IUnityAssetBase[] entries = this[ManagedReferenceTypes.ReferenceIdsFieldName].AsAssetArray;
+			switch (this[ManagedReferenceTypes.VersionFieldName].AsInt32)
+			{
+				case 1:
+					ManagedReferenceRegistryReader.WriteTerminated(writer, entries);
+					return;
+				case 3:
+					ManagedReferenceRegistryReader.WriteFrame(writer, entries);
+					return;
+			}
 		}
 		for (int i = 0; i < Fields.Length; i++)
 		{

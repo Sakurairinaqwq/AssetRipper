@@ -18,9 +18,16 @@ public sealed record class BlocksInfo
 
 	public static BlocksInfo Read(EndianReader reader, BundleVersion version)
 	{
+		return Read(reader, version, reader.BaseStream.Length);
+	}
+
+	internal static BlocksInfo Read(EndianReader reader, BundleVersion version, long metadataEnd)
+	{
 		Hash128 hash = reader.ReadEndian<Hash128>();
 		int count = reader.ReadInt32();
-		if (count < 0 || count > (reader.BaseStream.Length - reader.BaseStream.Position) / StorageBlock.GetSerializedSize(version))
+		long remainingBytes = metadataEnd - reader.BaseStream.Position;
+		if (metadataEnd > reader.BaseStream.Length || remainingBytes < 0
+			|| count < 0 || count > remainingBytes / StorageBlock.GetSerializedSize(version))
 		{
 			throw new InvalidDataException($"Invalid storage block count: {count}.");
 		}
@@ -32,6 +39,10 @@ public sealed record class BlocksInfo
 			if (block.Offset < end)
 			{
 				throw new InvalidDataException($"Storage block {i} starts at {block.Offset}, before {end}.");
+			}
+			if (block.CompressedSize > long.MaxValue - block.Offset)
+			{
+				throw new InvalidDataException($"Storage block {i} range exceeds the supported offset range.");
 			}
 			end = block.Offset + block.CompressedSize;
 			blocks[i] = block;

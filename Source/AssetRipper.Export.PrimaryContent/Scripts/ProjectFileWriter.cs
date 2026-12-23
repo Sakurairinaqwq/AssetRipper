@@ -22,10 +22,21 @@ internal sealed class ProjectFileWriter : ProjectFileWriterSdkStyle
 		return module.AssemblyReferences;
 	}
 
-	protected override void WriteReference(XmlTextWriter xml, AssemblyReference reference, IProjectInfoProvider project)
+	protected override void WriteReference(XmlTextWriter xml, IAssemblyReference reference, IProjectInfoProvider project)
 	{
-		xml.WriteStartElement("ProjectReference");
-		xml.WriteAttributeString("Include", $"../{reference.Name}/{reference.Name}.csproj");
+		WriteReferenceForAssembly(xml, reference.Name);
+	}
+
+	internal static void WriteReferenceForAssembly(XmlTextWriter xml, string assemblyName)
+	{
+		xml.WriteStartElement("Reference");
+		xml.WriteAttributeString("Include", assemblyName);
+		if (AssemblyPathMap.TryGetPathSegment(assemblyName, out string? assemblySegment))
+		{
+			xml.WriteStartElement("HintPath");
+			xml.WriteString($"../../Assemblies/{assemblySegment}.dll");
+			xml.WriteEndElement();
+		}
 		xml.WriteEndElement();
 	}
 

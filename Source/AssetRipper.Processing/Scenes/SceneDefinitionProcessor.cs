@@ -13,6 +13,8 @@ using AssetRipper.SourceGenerated.Extensions;
 using AssetRipper.SourceGenerated.Subclasses.AssetInfo;
 using AssetRipper.SourceGenerated.Subclasses.Scene;
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace AssetRipper.Processing.Scenes;
 
@@ -25,6 +27,7 @@ public sealed class SceneDefinitionProcessor : IAssetProcessor
 		HashSet<AssetCollection> sceneCollections = new();
 		Dictionary<AssetCollection, string> scenePaths = new();
 		Dictionary<AssetCollection, UnityGuid> sceneGuids = new();
+		Dictionary<Bundle, Dictionary<string, AssetCollection>> collectionLookupsByBundle = new();
 		List<IAssetBundle> sceneAssetBundles = new();
 
 		//Find the relevant assets in this single pass over all the assets.
@@ -70,6 +73,12 @@ public sealed class SceneDefinitionProcessor : IAssetProcessor
 			}
 			else if (assetBundleAsset.Has_SceneHashes() && assetBundleAsset.SceneHashes.Count > 0)
 			{
+				if (!collectionLookupsByBundle.TryGetValue(bundle, out Dictionary<string, AssetCollection>? collectionsByName))
+				{
+					collectionsByName = CreateCollectionLookup(bundle.Collections);
+					collectionLookupsByBundle.Add(bundle, collectionsByName);
+				}
+
 				foreach ((Utf8String scenePath, Utf8String collectionName) in assetBundleAsset.SceneHashes)
 				{
 					string path = Path.ChangeExtension(scenePath, null);
@@ -78,7 +87,12 @@ public sealed class SceneDefinitionProcessor : IAssetProcessor
 
 					string name = SpecialFileNames.FixFileIdentifier(collectionName);
 
-					AssetCollection sceneCollection = bundle.Collections.First(collection => collection.Name == name);
+					AssetCollection? sceneCollection = FindCollectionByName(collectionsByName, name);
+					if (sceneCollection is null)
+					{
+						Logger.Log(LogType.Warning, LogCategory.Processing, $"Scene collection '{name}' referenced by asset bundle '{bundle.Name}' was not found");
+						continue;
+					}
 					sceneCollections.Add(sceneCollection);//Just to be safe
 					scenePaths[sceneCollection] = path;
 				}
@@ -96,7 +110,8 @@ public sealed class SceneDefinitionProcessor : IAssetProcessor
 					int index = IndexOf(bundle.Collections, sceneCollections, startingIndex);
 					if (index < 0)
 					{
-						throw new Exception($"Scene collection not found in {bundle.Name} at or after index {startingIndex}");
+						Logger.Log(LogType.Warning, LogCategory.Processing, $"Scene collection for '{pair.Key}' was not found in bundle '{bundle.Name}' at or after collection index {startingIndex}");
+						continue;
 					}
 
 					AssetCollection sceneCollection = bundle.Collections[index];
@@ -112,7 +127,9 @@ public sealed class SceneDefinitionProcessor : IAssetProcessor
 		foreach (AssetCollection sceneCollection in sceneCollections)
 		{
 			SceneDefinition sceneDefinition;
-			UnityGuid guid = sceneGuids.TryGetValue(sceneCollection, out UnityGuid sceneGuid) ? sceneGuid : default;
+			UnityGuid guid = sceneGuids.TryGetValue(sceneCollection, out UnityGuid sceneGuid) && !sceneGuid.IsZero
+				? sceneGuid
+				: CreateStableSceneGuid(sceneCollection, scenePaths.GetValueOrDefault(sceneCollection));
 			if (scenePaths.TryGetValue(sceneCollection, out string? path))
 			{
 				sceneDefinition = SceneDefinition.FromPath(path, guid);
@@ -150,6 +167,35 @@ public sealed class SceneDefinitionProcessor : IAssetProcessor
 			processedCollection.CreateEditorSettings()
 				.SetToDefaults();
 		}
+	}
+
+	internal static UnityGuid CreateStableSceneGuid(AssetCollection collection, string? scenePath)
+	{
+		ArgumentNullException.ThrowIfNull(collection);
+		string identity = scenePath is { Length: > 0 }
+			? $"scene-path:{scenePath.Replace('\\', '/')}"
+			: $"scene-collection:{collection.GetType().FullName}|{collection.FilePath}|{collection.Name}";
+		byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(identity));
+		return UnityGuid.Parse(Convert.ToHexString(hash.AsSpan(0, 16)));
+	}
+
+	internal static Dictionary<string, AssetCollection> CreateCollectionLookup(IReadOnlyList<AssetCollection> collections)
+	{
+		ArgumentNullException.ThrowIfNull(collections);
+		Dictionary<string, AssetCollection> result = new(collections.Count, StringComparer.Ordinal);
+		foreach (AssetCollection collection in collections)
+		{
+			// Match FirstOrDefault by retaining the first collection with each name.
+			result.TryAdd(collection.Name, collection);
+		}
+		return result;
+	}
+
+	internal static AssetCollection? FindCollectionByName(IReadOnlyDictionary<string, AssetCollection> collectionsByName, string name)
+	{
+		ArgumentNullException.ThrowIfNull(collectionsByName);
+		ArgumentNullException.ThrowIfNull(name);
+		return collectionsByName.TryGetValue(name, out AssetCollection? collection) ? collection : null;
 	}
 
 	private static int IndexOf(IReadOnlyList<AssetCollection> list, HashSet<AssetCollection> containingSet, int startingIndex)

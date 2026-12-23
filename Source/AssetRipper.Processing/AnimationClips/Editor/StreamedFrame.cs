@@ -20,6 +20,13 @@ public sealed class StreamedFrame
 		int curveCount = reader.ReadInt32();
 		ThrowIfNegative(curveCount);
 
+		const int BytesPerCurve = sizeof(int) + sizeof(float) * 4;
+		int remainingBytes = reader.Length - reader.Position;
+		if (curveCount > remainingBytes / BytesPerCurve)
+		{
+			throw new EndOfStreamException($"Streamed frame declares {curveCount} curves, but only {remainingBytes} bytes remain.");
+		}
+
 		StreamedCurveKey[] curvesArray = curveCount == 0 ? Array.Empty<StreamedCurveKey>() : new StreamedCurveKey[curveCount];
 		if (curveCount > 0)
 		{

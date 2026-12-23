@@ -126,10 +126,26 @@ public static class GameObjectExtensions
 			return gameObject;
 		}
 
+		List<ITransform> transformPath = new();
+		Dictionary<ITransform, int> visited = new();
 		while (true)
 		{
+			if (visited.TryGetValue(root, out int cycleStart))
+			{
+				return transformPath
+					.Skip(cycleStart)
+					.Select(transform => transform.GameObject_C4P)
+					.WhereNotNull()
+					.OrderBy(candidate => candidate.Collection.FilePath, StringComparer.Ordinal)
+					.ThenBy(candidate => candidate.Collection.Name, StringComparer.Ordinal)
+					.ThenBy(candidate => candidate.PathID)
+					.FirstOrDefault() ?? gameObject;
+			}
+			visited.Add(root, transformPath.Count);
+			transformPath.Add(root);
+
 			ITransform? parent = root.Father_C4P;
-			if (parent is null || parent.GameObject_C4P is null)
+			if (parent is null)
 			{
 				break;
 			}
@@ -138,7 +154,10 @@ public static class GameObjectExtensions
 				root = parent;
 			}
 		}
-		return root.GameObject_C4P!;
+		// Malformed files can contain a Transform whose GameObject pointer is
+		// missing. Keep the original object as a usable root instead of
+		// returning null through the non-nullable API.
+		return root.GameObject_C4P ?? gameObject;
 	}
 
 	public static int GetRootDepth(this IGameObject gameObject)
@@ -149,8 +168,14 @@ public static class GameObjectExtensions
 		}
 
 		int depth = 0;
+		HashSet<ITransform> visited = new();
 		while (true)
 		{
+			if (!visited.Add(root))
+			{
+				return depth;
+			}
+
 			ITransform? parent = root.Father_C4P;
 			if (parent == null)
 			{
@@ -174,29 +199,47 @@ public static class GameObjectExtensions
 	/// <exception cref="NullReferenceException">A referenced asset wasn't found.</exception>
 	public static IEnumerable<IEditorExtension> FetchHierarchy(this IGameObject root)
 	{
-		yield return root;
+		Stack<(IGameObject GameObject, bool IsExit)> pending = new();
+		HashSet<IGameObject> activePath = new();
+		pending.Push((root, false));
 
-		ITransform? transform = null;
-		foreach (IComponent component in root.GetComponentAccessList().WhereNotNull())
+		while (pending.TryPop(out (IGameObject GameObject, bool IsExit) entry))
 		{
-			yield return component;
-
-			if (component is ITransform trfm)
+			if (entry.IsExit)
 			{
-				transform = trfm;
+				activePath.Remove(entry.GameObject);
+				continue;
 			}
-		}
-
-		if (transform is null)
-		{
-			yield break;
-		}
-
-		foreach (IGameObject child in transform.Children_C4P.WhereNotNull().Select(t => t.GameObject_C4P).WhereNotNull())
-		{
-			foreach (IEditorExtension childElement in child.FetchHierarchy())
+			if (!activePath.Add(entry.GameObject))
 			{
-				yield return childElement;
+				continue;
+			}
+
+			yield return entry.GameObject;
+
+			ITransform? transform = null;
+			foreach (IComponent component in entry.GameObject.GetComponentAccessList().WhereNotNull())
+			{
+				yield return component;
+
+				if (component is ITransform transformComponent)
+				{
+					transform = transformComponent;
+				}
+			}
+
+			// Retire the current path entry after its children, allowing a shared
+			// child to appear again through another non-cyclic branch.
+			pending.Push((entry.GameObject, true));
+			if (transform is not null)
+			{
+				for (int i = transform.Children_C4P.Count - 1; i >= 0; i--)
+				{
+					if (transform.Children_C4P[i]?.GameObject_C4P is { } child)
+					{
+						pending.Push((child, false));
+					}
+				}
 			}
 		}
 	}

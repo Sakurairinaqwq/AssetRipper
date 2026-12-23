@@ -1,4 +1,5 @@
 ﻿using AssetRipper.Assets;
+using AssetRipper.Import.Logging;
 
 namespace AssetRipper.Export.UnityProjects.Project;
 
@@ -8,15 +9,26 @@ public class ManagerExportCollection : AssetExportCollection<IUnityObjectBase>
 
 	public override bool Export(IExportContainer container, string projectDirectory, FileSystem fileSystem)
 	{
-		string subPath = fileSystem.Path.Join(projectDirectory, ProjectSettingsName);
+		string projectRoot = fileSystem.Path.GetFullPath(projectDirectory);
+		string subPath = fileSystem.Path.Join(projectRoot, ProjectSettingsName);
 		string name = GetCorrectName(Asset.ClassName);
 		string fileName = $"{name}.asset";
 		string filePath = fileSystem.Path.Join(subPath, fileName);
+		if (fileSystem.Directory.HasReparsePointInPath(projectRoot, filePath))
+		{
+			Logger.Warning(LogCategory.Export, $"Project setting '{name}' has a reparse point in its output path. Skipping");
+			return false;
+		}
 
 		fileSystem.Directory.Create(subPath);
 
-		ExportInner(container, filePath, projectDirectory, fileSystem);
-		return true;
+		using AtomicExportFileSet transaction = new(fileSystem, [filePath]);
+		bool result = ExportInner(container, filePath, projectDirectory, fileSystem);
+		if (result)
+		{
+			transaction.Commit();
+		}
+		return result;
 	}
 
 	public override long GetExportID(IExportContainer container, IUnityObjectBase asset)

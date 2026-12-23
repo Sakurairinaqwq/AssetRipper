@@ -1,0 +1,1 @@
+using System; using System.Reflection; using AssetRipper.Export.Modules.Models; class P { static void Main(){ foreach(var t in typeof(GlbLevelBuilder).GetNestedTypes(BindingFlags.Public|BindingFlags.NonPublic)) { Console.WriteLine(t.FullName); foreach(var c in t.GetConstructors(BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance)) Console.WriteLine(" C "+c); } } }

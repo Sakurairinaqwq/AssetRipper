@@ -22,12 +22,12 @@ internal sealed class StringDictionaryObject : CustomInjectedObjectBase
 		  normalDictionary:
 		    _BumpMap:
 		      m_Texture: {m_FileID: 0, m_PathID: 0}
-		      m_Scale: {x: 1, y: 1}
-		      m_Offset: {x: 0, y: 0}
+		      m_Scale: {x: 1, 'y': 1}
+		      m_Offset: {x: 0, 'y': 0}
 		    _DetailAlbedoMap:
 		      m_Texture: {m_FileID: 0, m_PathID: 0}
-		      m_Scale: {x: 1, y: 1}
-		      m_Offset: {x: 0, y: 0}
+		      m_Scale: {x: 1, 'y': 1}
+		      m_Offset: {x: 0, 'y': 0}
 
 		""";
 

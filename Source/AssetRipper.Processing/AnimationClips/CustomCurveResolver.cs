@@ -29,12 +29,31 @@ namespace AssetRipper.Processing.AnimationClips;
 /// </remarks>
 public partial class CustomCurveResolver
 {
+	private readonly Dictionary<AttributeCacheKey, string> m_attributeCache = new();
+
 	public CustomCurveResolver(IAnimationClip clip)
 	{
 		m_clip = clip ?? throw new ArgumentNullException(nameof(clip));
 	}
 
 	public string ToAttributeName(BindingCustomType type, uint attribute, string path)
+	{
+		ArgumentNullException.ThrowIfNull(path);
+
+		AttributeCacheKey key = new(type, attribute, path);
+		if (m_attributeCache.TryGetValue(key, out string? cachedName))
+		{
+			return cachedName;
+		}
+
+		string name = ResolveAttributeName(type, attribute, path);
+		m_attributeCache.Add(key, name);
+		return name;
+	}
+
+	internal int CachedAttributeCount => m_attributeCache.Count;
+
+	private string ResolveAttributeName(BindingCustomType type, uint attribute, string path)
 	{
 		switch (type)
 		{
@@ -136,7 +155,7 @@ public partial class CustomCurveResolver
 						return "m_Sprite";
 					}
 				}
-				return ThrowUnknownAttributeException(type, attribute);
+				return GetUnknownAttributeName(type, attribute);
 
 			case BindingCustomType.MonoBehaviour:
 				{
@@ -145,7 +164,7 @@ public partial class CustomCurveResolver
 						return foundPath;
 					}
 				}
-				return ThrowUnknownAttributeException(type, attribute);
+				return GetUnknownAttributeName(type, attribute);
 
 			case BindingCustomType.Light:
 				{
@@ -154,7 +173,7 @@ public partial class CustomCurveResolver
 						return foundPath;
 					}
 				}
-				return ThrowUnknownAttributeException(type, attribute);
+				return GetUnknownAttributeName(type, attribute);
 
 			case BindingCustomType.RendererShadows:
 				{
@@ -163,7 +182,7 @@ public partial class CustomCurveResolver
 						return foundPath;
 					}
 				}
-				return ThrowUnknownAttributeException(type, attribute);
+				return GetUnknownAttributeName(type, attribute);
 
 			case BindingCustomType.ParticleSystem:
 				{
@@ -192,7 +211,7 @@ public partial class CustomCurveResolver
 						return foundPath;
 					}
 				}
-				return ThrowUnknownAttributeException(type, attribute);
+				return GetUnknownAttributeName(type, attribute);
 
 			case BindingCustomType.LineRenderer:
 				{
@@ -201,7 +220,7 @@ public partial class CustomCurveResolver
 						return foundPath;
 					}
 				}
-				return ThrowUnknownAttributeException(type, attribute);
+				return GetUnknownAttributeName(type, attribute);
 
 			case BindingCustomType.TrailRenderer:
 				{
@@ -210,7 +229,7 @@ public partial class CustomCurveResolver
 						return foundPath;
 					}
 				}
-				return ThrowUnknownAttributeException(type, attribute);
+				return GetUnknownAttributeName(type, attribute);
 
 			case BindingCustomType.PositionConstraint:
 				{
@@ -230,7 +249,7 @@ public partial class CustomCurveResolver
 						10 => "m_Active",
 						11 => $"m_Sources.Array.data[{attribute >> 8}].sourceTransform",
 						12 => $"m_Sources.Array.data[{attribute >> 8}].weight",
-						_ => ThrowUnknownAttributeException(type, attribute)
+						_ => GetUnknownAttributeName(type, attribute)
 					};
 				}
 
@@ -252,7 +271,7 @@ public partial class CustomCurveResolver
 						10 => "m_Active",
 						11 => $"m_Sources.Array.data[{attribute >> 8}].sourceTransform",
 						12 => $"m_Sources.Array.data[{attribute >> 8}].weight",
-						_ => ThrowUnknownAttributeException(type, attribute)
+						_ => GetUnknownAttributeName(type, attribute)
 					};
 				}
 
@@ -274,7 +293,7 @@ public partial class CustomCurveResolver
 						10 => "m_Active",
 						11 => $"m_Sources.Array.data[{attribute >> 8}].sourceTransform",
 						12 => $"m_Sources.Array.data[{attribute >> 8}].weight",
-						_ => ThrowUnknownAttributeException(type, attribute)
+						_ => GetUnknownAttributeName(type, attribute)
 					};
 				}
 
@@ -291,7 +310,7 @@ public partial class CustomCurveResolver
 						5 => "m_WorldUpObject",
 						6 => $"m_Sources.Array.data[{attribute >> 8}].sourceTransform",
 						7 => $"m_Sources.Array.data[{attribute >> 8}].weight",
-						_ => ThrowUnknownAttributeException(type, attribute)
+						_ => GetUnknownAttributeName(type, attribute)
 					};
 				}
 
@@ -316,7 +335,7 @@ public partial class CustomCurveResolver
 						13 => $"m_RotationOffsets.Array.data[{attribute >> 8}].z",
 						14 => $"m_Sources.Array.data[{attribute >> 8}].sourceTransform",
 						15 => $"m_Sources.Array.data[{attribute >> 8}].weight",
-						_ => ThrowUnknownAttributeException(type, attribute)
+						_ => GetUnknownAttributeName(type, attribute)
 					};
 				}
 
@@ -331,7 +350,7 @@ public partial class CustomCurveResolver
 						3 => $"m_Sources.Array.data[{attribute >> 8}].sourceTransform",
 						4 => $"m_Sources.Array.data[{attribute >> 8}].weight",
 						5 => "m_Roll",
-						_ => ThrowUnknownAttributeException(type, attribute)
+						_ => GetUnknownAttributeName(type, attribute)
 					};
 				}
 
@@ -342,7 +361,7 @@ public partial class CustomCurveResolver
 						return foundPath;
 					}
 				}
-				return ThrowUnknownAttributeException(type, attribute);
+				return GetUnknownAttributeName(type, attribute);
 
 			case BindingCustomType.VisualEffect:
 				{
@@ -402,13 +421,13 @@ public partial class CustomCurveResolver
 				return Crc32Algorithm.ReverseAscii(attribute, $"MeshFilter_0x{attribute:X}_");
 
 			default:
-				throw new ArgumentException($"Binding type {type} not implemented", nameof(type));
+				return GetUnknownAttributeName(type, attribute);
 		}
 
-		[DoesNotReturn]
-		static string ThrowUnknownAttributeException(BindingCustomType type, uint attribute)
+		static string GetUnknownAttributeName(BindingCustomType type, uint attribute)
 		{
-			throw new ArgumentException($"Unknown attribute 0x{attribute:X} ({attribute}) for {type}");
+			// Preserve the binding hash when its original property name cannot be recovered.
+			return Crc32Algorithm.ReverseAscii(attribute, $"{type}_0x{attribute:X}_");
 		}
 	}
 
@@ -423,6 +442,8 @@ public partial class CustomCurveResolver
 	}
 
 	private readonly IAnimationClip m_clip;
+
+	private readonly record struct AttributeCacheKey(BindingCustomType Type, uint Attribute, string Path);
 
 	/// <summary>
 	/// Matches AnimationClipConverter.GetReversedPath(AnimationClipConverter.UnknownPathPrefix, hash)

@@ -32,9 +32,14 @@ public sealed class SceneDefinition
 	/// <returns></returns>
 	public static SceneDefinition FromPath(string path, UnityGuid guid = default)
 	{
+		path = path.Replace('\\', '/');
+		if (path.EndsWith(".unity", StringComparison.OrdinalIgnoreCase))
+		{
+			path = path[..^".unity".Length];
+		}
 		return new()
 		{
-			Name = System.IO.Path.GetFileName(path),
+			Name = path[(path.LastIndexOf('/') + 1)..],
 			Path = path,
 			GUID = guid.IsZero ? UnityGuid.NewGuid() : guid,
 		};

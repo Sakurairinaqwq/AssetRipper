@@ -25,7 +25,7 @@ internal class ScriptDecompiler
 		ScriptingBackend = scriptingBackend;
 	}
 
-	public void DecompileWholeProject(AssemblyDefinition assembly, string outputFolder, FileSystem fileSystem)
+	public void DecompileWholeProject(AssemblyDefinition assembly, string outputFolder, FileSystem fileSystem, string projectDirectory)
 	{
 		DecompilerSettings settings = new();
 
@@ -42,16 +42,16 @@ internal class ScriptDecompiler
 			settings.UsingDeclarations = false;
 		}
 
-		CustomWholeProjectDecompiler decompiler = new(settings, assemblyResolver, fileSystem);
+		CustomWholeProjectDecompiler decompiler = new(settings, assemblyResolver, fileSystem, outputFolder, projectDirectory);
 
 		DecompileWholeProject(decompiler, assembly, outputFolder);
 	}
 
-	private void DecompileWholeProject(WholeProjectDecompiler decompiler, AssemblyDefinition assembly, string outputFolder)
+	private void DecompileWholeProject(ILSpyWholeProjectDecompiler decompiler, AssemblyDefinition assembly, string outputFolder)
 	{
 		try
 		{
-			decompiler.DecompileProject(assemblyResolver.Resolve(assembly), outputFolder, TextWriter.Null);
+			decompiler.DecompileProjectSafe(assemblyResolver.Resolve(assembly), outputFolder);
 		}
 		catch (Exception exception)
 		{
@@ -59,7 +59,7 @@ internal class ScriptDecompiler
 		}
 	}
 
-	private sealed class CustomWholeProjectDecompiler(DecompilerSettings settings, ILSpyAssemblyResolver assemblyResolver, FileSystem fileSystem) : ILSpyWholeProjectDecompiler(settings, assemblyResolver, NullProjectFileWriter.Instance, fileSystem)
+	private sealed class CustomWholeProjectDecompiler(DecompilerSettings settings, ILSpyAssemblyResolver assemblyResolver, FileSystem fileSystem, string outputDirectory, string projectDirectory) : ILSpyWholeProjectDecompiler(settings, assemblyResolver, NullProjectFileWriter.Instance, fileSystem, outputDirectory, projectDirectory)
 	{
 		protected override TextWriter CreateFile(string path)
 		{

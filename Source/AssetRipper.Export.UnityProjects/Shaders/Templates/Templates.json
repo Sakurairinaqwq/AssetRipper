@@ -9,7 +9,8 @@
 			"RequiredProperties" : [
 				{
 					"PropertyName" : "_MainTex",
-					"PropertyTypeName" : "Texture"
+					"PropertyTypeName" : "Texture",
+					"TextureDimension" : 2
 				}]
 		},
 		{
@@ -25,7 +26,8 @@
 			"RequiredProperties" : [
 				{
 					"PropertyName" : "_MainTex",
-					"PropertyTypeName" : "Texture"
+					"PropertyTypeName" : "Texture",
+					"TextureDimension" : 2
 				},
 				{
 					"PropertyName" : "_Color",

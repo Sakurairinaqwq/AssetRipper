@@ -93,6 +93,13 @@ public class FieldSerializationTests
 		public TestGenericClass<string>? testGenericClass;
 	}
 
+	[Serializable]
+	private class ClassWithMultipleGenericInstances
+	{
+		public TestGenericClass<string>? stringInstance;
+		public TestGenericClass<int>? intInstance;
+	}
+
 	[Test]
 	public async Task DeserializationSupportsGenericTypes()
 	{
@@ -112,6 +119,17 @@ public class FieldSerializationTests
 			await Assert.That(subField.Type.Type).IsEqualTo(PrimitiveType.String);
 			await Assert.That(subField.ArrayDepth).IsEqualTo(1);
 		}
+	}
+
+	[Test]
+	public async Task DifferentGenericInstancesKeepTheirOwnFieldTypes()
+	{
+		SerializableType serializableType = SerializableTypes.Create<ClassWithMultipleGenericInstances>();
+		SerializableType stringInstance = serializableType.Fields.Single(field => field.Name == nameof(ClassWithMultipleGenericInstances.stringInstance)).Type;
+		SerializableType intInstance = serializableType.Fields.Single(field => field.Name == nameof(ClassWithMultipleGenericInstances.intInstance)).Type;
+
+		await Assert.That(stringInstance.Fields.Single().Type.Type).IsEqualTo(PrimitiveType.String);
+		await Assert.That(intInstance.Fields.Single().Type.Type).IsEqualTo(PrimitiveType.Int);
 	}
 
 	[Test]
@@ -679,5 +697,110 @@ public class FieldSerializationTests
 		SerializableType serializableType = SerializableTypes.Create<CustomMonoBehaviourWithSerializeReferenceDictionary>();
 		await Assert.That(serializableType.Fields.Count).IsEqualTo(1);
 		await Assert.That(serializableType.Fields[0].Name).IsEqualTo(nameof(CustomMonoBehaviourWithSerializeReferenceDictionary.serializedField));
+	}
+
+	private class CustomMonoBehaviourWithSerializeReferenceValueTypes : UnityEngine.MonoBehaviour
+	{
+		[UnityEngine.SerializeReference]
+		public int value;
+
+		[UnityEngine.SerializeReference]
+		public int[]? array;
+
+		[UnityEngine.SerializeReference]
+		public List<int>? list;
+	}
+
+	private class CustomMonoBehaviourWithSerializeReferenceStrings : UnityEngine.MonoBehaviour
+	{
+		[UnityEngine.SerializeReference]
+		public string? value;
+
+		[UnityEngine.SerializeReference]
+		public string[]? array;
+
+		[UnityEngine.SerializeReference]
+		public List<string>? list;
+	}
+
+	[Serializable]
+	private class SerializableReferenceClass
+	{
+		public int value;
+	}
+
+	private class CustomMonoBehaviourWithSerializeReferenceClasses : UnityEngine.MonoBehaviour
+	{
+		[UnityEngine.SerializeReference]
+		public SerializableReferenceClass? reference;
+
+		[UnityEngine.SerializeReference]
+		public SerializableReferenceClass[]? array;
+
+		[UnityEngine.SerializeReference]
+		public List<SerializableReferenceClass>? list;
+	}
+
+	private class CustomMonoBehaviourWithNestedSerializeReferenceCollections : UnityEngine.MonoBehaviour
+	{
+		[UnityEngine.SerializeReference]
+		public List<List<SerializableReferenceClass>>? nestedList;
+
+		[UnityEngine.SerializeReference]
+		public List<SerializableReferenceClass[]>? listOfArrays;
+	}
+
+	[Test]
+	public async Task SerializeReferenceValueTypesRemainInline()
+	{
+		SerializableType serializableType = SerializableTypes.Create<CustomMonoBehaviourWithSerializeReferenceValueTypes>();
+		await Assert.That(serializableType.Fields.Count).IsEqualTo(3);
+		await Assert.That(serializableType.Fields[0].Type.Type).IsEqualTo(PrimitiveType.Int);
+		await Assert.That(serializableType.Fields[0].ArrayDepth).IsEqualTo(0);
+		await Assert.That(serializableType.Fields[1].Type.Type).IsEqualTo(PrimitiveType.Int);
+		await Assert.That(serializableType.Fields[1].ArrayDepth).IsEqualTo(1);
+		await Assert.That(serializableType.Fields[2].Type.Type).IsEqualTo(PrimitiveType.Int);
+		await Assert.That(serializableType.Fields[2].ArrayDepth).IsEqualTo(1);
+	}
+
+	[Test]
+	public async Task SerializeReferenceStringsRemainInline()
+	{
+		SerializableType serializableType = SerializableTypes.Create<CustomMonoBehaviourWithSerializeReferenceStrings>();
+		await Assert.That(serializableType.Fields.Count).IsEqualTo(3);
+		await Assert.That(serializableType.Fields[0].Name).IsEqualTo(nameof(CustomMonoBehaviourWithSerializeReferenceStrings.value));
+		await Assert.That(serializableType.Fields[0].Type.Type).IsEqualTo(PrimitiveType.String);
+		await Assert.That(serializableType.Fields[0].ArrayDepth).IsEqualTo(0);
+		await Assert.That(serializableType.Fields[1].Name).IsEqualTo(nameof(CustomMonoBehaviourWithSerializeReferenceStrings.array));
+		await Assert.That(serializableType.Fields[1].Type.Type).IsEqualTo(PrimitiveType.String);
+		await Assert.That(serializableType.Fields[1].ArrayDepth).IsEqualTo(1);
+		await Assert.That(serializableType.Fields[2].Name).IsEqualTo(nameof(CustomMonoBehaviourWithSerializeReferenceStrings.list));
+		await Assert.That(serializableType.Fields[2].Type.Type).IsEqualTo(PrimitiveType.String);
+		await Assert.That(serializableType.Fields[2].ArrayDepth).IsEqualTo(1);
+		await Assert.That(serializableType.Fields.Any(field => field.Type == ManagedReferenceTypes.Registry)).IsFalse();
+	}
+
+	[Test]
+	public async Task SerializeReferenceCustomClassesUseManagedReferenceIds()
+	{
+		SerializableType serializableType = SerializableTypes.Create<CustomMonoBehaviourWithSerializeReferenceClasses>();
+		await Assert.That(serializableType.Fields.Count).IsEqualTo(4);
+		await Assert.That(serializableType.Fields[0].Name).IsEqualTo(nameof(CustomMonoBehaviourWithSerializeReferenceClasses.reference));
+		await Assert.That(serializableType.Fields[0].Type).IsSameReferenceAs(ManagedReferenceTypes.ManagedReference);
+		await Assert.That(serializableType.Fields[0].ArrayDepth).IsEqualTo(0);
+		await Assert.That(serializableType.Fields[1].Name).IsEqualTo(nameof(CustomMonoBehaviourWithSerializeReferenceClasses.array));
+		await Assert.That(serializableType.Fields[1].Type).IsSameReferenceAs(ManagedReferenceTypes.ManagedReference);
+		await Assert.That(serializableType.Fields[1].ArrayDepth).IsEqualTo(1);
+		await Assert.That(serializableType.Fields[2].Name).IsEqualTo(nameof(CustomMonoBehaviourWithSerializeReferenceClasses.list));
+		await Assert.That(serializableType.Fields[2].Type).IsSameReferenceAs(ManagedReferenceTypes.ManagedReference);
+		await Assert.That(serializableType.Fields[2].ArrayDepth).IsEqualTo(1);
+		await Assert.That(serializableType.Fields[3].Type).IsSameReferenceAs(ManagedReferenceTypes.Registry);
+	}
+
+	[Test]
+	public async Task SerializeReferenceDoesNotEnableNestedCollections()
+	{
+		SerializableType serializableType = SerializableTypes.Create<CustomMonoBehaviourWithNestedSerializeReferenceCollections>();
+		await Assert.That(serializableType.Fields).IsEmpty();
 	}
 }

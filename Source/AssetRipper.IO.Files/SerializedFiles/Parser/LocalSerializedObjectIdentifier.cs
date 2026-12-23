@@ -4,6 +4,11 @@ namespace AssetRipper.IO.Files.SerializedFiles.Parser;
 
 public struct LocalSerializedObjectIdentifier
 {
+	internal static int GetMinimumSerializedSize(FormatVersion generation)
+	{
+		return sizeof(int) + (ObjectInfo.IsLongID(generation) ? sizeof(long) : sizeof(int));
+	}
+
 	internal void Read(SerializedReader reader)
 	{
 		LocalSerializedFileIndex = reader.ReadInt32();

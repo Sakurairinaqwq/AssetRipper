@@ -38,11 +38,65 @@ public class YamlScalarNodeTests
 	}
 
 	[Test]
+	public async Task EmptyStringIsQuotedAndPreservedAsMappingValue()
+	{
+		YamlScalarNode node = YamlScalarNode.Create(string.Empty);
+		await Assert.That(node.Style).IsEqualTo(ScalarStyle.SingleQuoted);
+		await Assert.That(node.EmitToString()).IsEqualTo("''");
+
+		YamlDocument document = new();
+		YamlMappingNode mapping = document.CreateMappingRoot();
+		mapping.Add("value", string.Empty);
+		using StringWriter writer = new() { NewLine = "\n" };
+		YamlWriter yamlWriter = new() { IsWriteVersion = false, IsWriteDefaultTag = false };
+		yamlWriter.AddDocument(document);
+		yamlWriter.Write(writer);
+
+		await Assert.That(writer.ToString()).Contains("value: ''");
+	}
+
+	[Test]
 	public async Task HashAfterWhitespaceIsQuoted()
 	{
 		YamlScalarNode node = YamlScalarNode.Create("a #b");
 
 		await Assert.That(node.EmitToString()).IsEqualTo("'a #b'");
+	}
+
+	[Test]
+	[Arguments("1.5")]
+	[Arguments("123")]
+	[Arguments("true")]
+	[Arguments("null")]
+	[Arguments("2024-01-02")]
+	[Arguments("2024-1-2")]
+	[Arguments("2024-1-20")]
+	[Arguments("0b1010")]
+	[Arguments("1:20")]
+	[Arguments("Y")]
+	[Arguments("n")]
+	[Arguments("---")]
+	[Arguments("...")]
+	public async Task StringsThatYamlWouldImplicitlyTypeAreQuoted(string value)
+	{
+		YamlScalarNode node = YamlScalarNode.Create(value);
+
+		await Assert.That(node.Style).IsEqualTo(ScalarStyle.SingleQuoted);
+		await Assert.That(node.EmitToString()).IsEqualTo($"'{value}'");
+	}
+
+	[Test]
+	[Arguments("|")]
+	[Arguments(">")]
+	[Arguments("a,b")]
+	[Arguments("a[b]")]
+	[Arguments("a{b}")]
+	public async Task StringsWithYamlSyntaxAreQuoted(string value)
+	{
+		YamlScalarNode node = YamlScalarNode.Create(value);
+
+		await Assert.That(node.Style).IsEqualTo(ScalarStyle.SingleQuoted);
+		await Assert.That(node.EmitToString()).IsEqualTo($"'{value}'");
 	}
 
 	[Test]
@@ -63,6 +117,40 @@ public class YamlScalarNodeTests
 		{
 			CultureInfo.CurrentCulture = previousCulture;
 		}
+	}
+
+	[Test]
+	public async Task IntegerEmissionUsesInvariantCulture()
+	{
+		CultureInfo culture = (CultureInfo)CultureInfo.InvariantCulture.Clone();
+		culture.NumberFormat.NegativeSign = "minus";
+
+		YamlDocument document = new();
+		YamlMappingNode mapping = document.CreateMappingRoot();
+		mapping.Add("value", YamlScalarNode.Create(-42));
+		using StringWriter writer = new(culture) { NewLine = "\n" };
+		YamlWriter yamlWriter = new();
+		yamlWriter.WriteHead(writer);
+		yamlWriter.WriteDocument(document);
+		yamlWriter.WriteTail(writer);
+
+		await Assert.That(writer.ToString().Contains("value: -42", StringComparison.Ordinal)).IsTrue();
+	}
+
+	[Test]
+	public async Task NonFiniteFloatUsesYaml11FloatSyntax()
+	{
+		await Assert.That(YamlScalarNode.Create(float.NaN).EmitToString()).IsEqualTo(".nan");
+		await Assert.That(YamlScalarNode.Create(float.PositiveInfinity).EmitToString()).IsEqualTo(".inf");
+		await Assert.That(YamlScalarNode.Create(float.NegativeInfinity).EmitToString()).IsEqualTo("-.inf");
+	}
+
+	[Test]
+	public async Task NonFiniteDoubleUsesYaml11FloatSyntax()
+	{
+		await Assert.That(YamlScalarNode.Create(double.NaN).EmitToString()).IsEqualTo(".nan");
+		await Assert.That(YamlScalarNode.Create(double.PositiveInfinity).EmitToString()).IsEqualTo(".inf");
+		await Assert.That(YamlScalarNode.Create(double.NegativeInfinity).EmitToString()).IsEqualTo("-.inf");
 	}
 
 	[Test]

@@ -12,7 +12,7 @@ public static class ImageTextureExtensions
 		}
 		else if (texture.Has_StreamData_C189() && texture.StreamData_C189.IsSet())
 		{
-			return texture.StreamData_C189.GetContent(texture.Collection);
+			return texture.StreamData_C189.GetContent(texture.Collection) ?? [];
 		}
 		else
 		{

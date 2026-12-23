@@ -1,4 +1,5 @@
 using System.Text;
+using AssetRipper.Import.Logging;
 
 namespace AssetRipper.Export.UnityProjects.Project;
 
@@ -15,9 +16,22 @@ public static class UnityPatches
 	/// <param name="exportDirectoryPath">The path of the exported project</param>
 	public static void ApplyPatchFromText(string text, string name, string exportDirectoryPath, FileSystem fileSystem)
 	{
-		string patchFileName = $"{name}.cs";
-		string patchDirectoryPath = fileSystem.Path.Join(exportDirectoryPath, RelativePathToPatchesDirectory);
+		string exportRoot = fileSystem.Path.GetFullPath(exportDirectoryPath);
+		string safeName = name.Replace('/', '_').Replace('\\', '_');
+		safeName = FileSystem.FixInvalidFileNameCharacters(safeName).Trim().TrimEnd('.', ' ');
+		if (string.IsNullOrEmpty(safeName))
+		{
+			safeName = "Patch";
+		}
+		string patchFileName = $"{safeName}.cs";
+		string patchDirectoryPath = fileSystem.Path.GetFullPath(fileSystem.Path.Join(exportRoot, RelativePathToPatchesDirectory));
 		string patchFilePath = fileSystem.Path.Join(patchDirectoryPath, patchFileName);
+		if (!IsSafePath(fileSystem, exportRoot, patchDirectoryPath)
+			|| !IsSafePath(fileSystem, exportRoot, patchFilePath))
+		{
+			Logger.Warning(LogCategory.Export, $"Skipping Unity patch '{name}' because its output path is unsafe.");
+			return;
+		}
 		if (fileSystem.File.Exists(patchFilePath))
 		{
 			return;
@@ -25,5 +39,11 @@ public static class UnityPatches
 
 		fileSystem.Directory.Create(patchDirectoryPath);
 		fileSystem.File.WriteAllBytes(patchFilePath, Encoding.UTF8.GetBytes(text));
+	}
+
+	private static bool IsSafePath(FileSystem fileSystem, string exportRoot, string path)
+	{
+		return PostExporterPathGuard.IsWithinDirectory(fileSystem, exportRoot, path)
+			&& !fileSystem.Directory.HasReparsePointInPath(exportRoot, path);
 	}
 }

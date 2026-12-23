@@ -1,10 +1,13 @@
 ﻿using AssetRipper.Assets;
 using AssetRipper.Assets.Cloning;
 using AssetRipper.Assets.Collections;
+using AssetRipper.Assets.Generics;
 using AssetRipper.Import.Logging;
 using AssetRipper.IO.Files.SerializedFiles;
+using AssetRipper.Primitives;
 using AssetRipper.SourceGenerated;
 using AssetRipper.SourceGenerated.Classes.ClassID_1107;
+using AssetRipper.SourceGenerated.Classes.ClassID_114;
 using AssetRipper.SourceGenerated.Classes.ClassID_91;
 using AssetRipper.SourceGenerated.Extensions;
 using AssetRipper.SourceGenerated.NativeEnums.Animation;
@@ -45,6 +48,7 @@ public sealed class AnimatorControllerProcessor : IAssetProcessor
 
 		foreach (IAnimatorController controller in animatorControllers)
 		{
+			CloneSharedStateMachineBehaviours(controller, processedCollection, globallyClaimedAssets);
 			Process(controller, processedCollection);
 
 			// Duplicate any assets that have already been claimed by a previous AnimatorController
@@ -80,9 +84,46 @@ public sealed class AnimatorControllerProcessor : IAssetProcessor
 			{
 				if (asset.MainAsset != controller)
 				{
-					Debug.Assert(asset.MainAsset is null);
 					asset.MainAsset = controller;
 				}
+			}
+		}
+	}
+
+	private static void CloneSharedStateMachineBehaviours(
+		IAnimatorController controller,
+		ProcessedAssetCollection processedCollection,
+		HashSet<IUnityObjectBase> globallyClaimedAssets)
+	{
+		Dictionary<IUnityObjectBase, IUnityObjectBase> replacements = new();
+		for (int i = 0; i < controller.StateMachineBehavioursP.Count; i++)
+		{
+			IMonoBehaviour? behaviour = controller.StateMachineBehavioursP[i];
+			if (behaviour is not null && globallyClaimedAssets.Contains(behaviour) && !replacements.ContainsKey(behaviour))
+			{
+				IUnityObjectBase clone = processedCollection.CreateAsset(behaviour.ClassID, AssetFactory.Create);
+				replacements.Add(behaviour, clone);
+			}
+		}
+
+		if (replacements.Count == 0)
+		{
+			return;
+		}
+
+		MultipleReplacementAssetResolver resolver = new(replacements);
+		foreach ((IUnityObjectBase original, IUnityObjectBase clone) in replacements)
+		{
+			clone.CopyValues(original, new PPtrConverter(original.Collection, clone.Collection, resolver));
+		}
+
+		var behaviours = controller.StateMachineBehavioursP;
+		for (int i = 0; i < behaviours.Count; i++)
+		{
+			IMonoBehaviour? behaviour = behaviours[i];
+			if (behaviour is not null && replacements.TryGetValue(behaviour, out IUnityObjectBase? replacement))
+			{
+				behaviours[i] = (IMonoBehaviour)replacement;
 			}
 		}
 	}
@@ -90,11 +131,17 @@ public sealed class AnimatorControllerProcessor : IAssetProcessor
 	private static void Process(IAnimatorController controller, ProcessedAssetCollection processedCollection)
 	{
 		IControllerConstant controllerConstant = controller.Controller;
-		IAnimatorStateMachine[] StateMachines = new IAnimatorStateMachine[controllerConstant.StateMachineArray.Count];
+		IAnimatorStateMachine?[] stateMachines = new IAnimatorStateMachine?[controllerConstant.StateMachineArray.Count];
 		for (int i = 0; i < controllerConstant.StateMachineArray.Count; i++)
 		{
-			IAnimatorStateMachine stateMachine = VirtualAnimationFactory.CreateRootAnimatorStateMachine(processedCollection, controller, i);
-			StateMachines[i] = stateMachine;
+			if (TryGetLayerIndexByStateMachineIndex(controllerConstant, (uint)i, out _))
+			{
+				stateMachines[i] = VirtualAnimationFactory.CreateRootAnimatorStateMachine(processedCollection, controller, i);
+			}
+			else
+			{
+				Logger.Warning(LogCategory.Processing, $"AnimatorController '{controller.Name}' state machine #{i} has no unsynchronized layer.");
+			}
 		}
 
 		controller.AnimatorParameters.Clear();
@@ -105,30 +152,73 @@ public sealed class AnimatorControllerProcessor : IAssetProcessor
 			InitializeParameter(newParameter, controller, i);
 		}
 
+		IAnimatorControllerLayer[] originalLayers = controller.AnimatorLayers.ToArray();
 		controller.AnimatorLayers.Clear();
 		controller.AnimatorLayers.Capacity = controllerConstant.LayerArray.Count;
 		for (int i = 0; i < controllerConstant.LayerArray.Count; i++)
 		{
 			uint stateMachineIndex = controllerConstant.LayerArray[i].Data.StateMachineIndex;
-			IAnimatorStateMachine stateMachine = StateMachines[stateMachineIndex];
+			IAnimatorStateMachine? stateMachine = stateMachineIndex < (uint)stateMachines.Length
+				? stateMachines[(int)stateMachineIndex]
+				: null;
+			if (stateMachine is null)
+			{
+				Logger.Warning(LogCategory.Processing, $"AnimatorController '{controller.Name}' layer #{i} references missing state machine #{stateMachineIndex}.");
+			}
+
 			IAnimatorControllerLayer newLayer = controller.AnimatorLayers.AddNew();
-			InitializeLayer(newLayer, stateMachine, controller, i);
+			IAnimatorControllerLayer? originalLayer = i < originalLayers.Length ? originalLayers[i] : null;
+			InitializeLayer(newLayer, stateMachine, controller, i, originalLayer);
 		}
 	}
 
-	private static void InitializeLayer(IAnimatorControllerLayer animatorControllerLayer, IAnimatorStateMachine stateMachine, IAnimatorController controller, int layerIndex)
+	private static bool TryGetLayerIndexByStateMachineIndex(IControllerConstant controllerConstant, uint stateMachineIndex, out int layerIndex)
+	{
+		for (int i = 0; i < controllerConstant.LayerArray.Count; i++)
+		{
+			ILayerConstant layer = controllerConstant.LayerArray[i].Data;
+			if (layer.StateMachineIndex == stateMachineIndex && layer.StateMachineSynchronizedLayerIndex == 0)
+			{
+				layerIndex = i;
+				return true;
+			}
+		}
+
+		layerIndex = -1;
+		return false;
+	}
+
+	private static void InitializeLayer(IAnimatorControllerLayer animatorControllerLayer, IAnimatorStateMachine? stateMachine, IAnimatorController controller, int layerIndex, IAnimatorControllerLayer? originalLayer)
 	{
 		ILayerConstant layer = controller.Controller.LayerArray[layerIndex].Data;
 
-		animatorControllerLayer.Name = controller.TOS[layer.Binding];
+		animatorControllerLayer.Name = controller.TOS.TryGetValue(layer.Binding, out Utf8String? layerName)
+			? layerName
+			: new Utf8String($"Layer_{layerIndex}");
 
 		animatorControllerLayer.StateMachine.SetAsset(controller.Collection, stateMachine);
 
-#warning TODO: animator
-		// animatorControllerLayer.Mask = new();
+		if (originalLayer is not null)
+		{
+			animatorControllerLayer.Mask.CopyValues(originalLayer.Mask, new PPtrConverter(controller.Collection, controller.Collection));
+		}
 
 		animatorControllerLayer.BlendingMode = layer.LayerBlendingMode;
-		animatorControllerLayer.SyncedLayerIndex = layer.StateMachineSynchronizedLayerIndex == 0 ? -1 : (int)layer.StateMachineIndex;
+		// Synced layers share a state machine, whose array index can differ from its base layer's index.
+		if (layer.StateMachineSynchronizedLayerIndex == 0)
+		{
+			animatorControllerLayer.SyncedLayerIndex = -1;
+		}
+		else if (stateMachine is not null
+			&& TryGetLayerIndexByStateMachineIndex(controller.Controller, layer.StateMachineIndex, out int syncedLayerIndex))
+		{
+			animatorControllerLayer.SyncedLayerIndex = syncedLayerIndex;
+		}
+		else
+		{
+			Logger.Warning(LogCategory.Processing, $"AnimatorController '{controller.Name}' synchronized layer #{layerIndex} has no base layer for state machine #{layer.StateMachineIndex}.");
+			animatorControllerLayer.SyncedLayerIndex = -1;
+		}
 		animatorControllerLayer.DefaultWeight = layer.DefaultWeight;
 		animatorControllerLayer.IKPass = layer.IKPass;
 		animatorControllerLayer.SyncedLayerAffectsTiming = layer.SyncedLayerAffectsTiming;
@@ -141,33 +231,72 @@ public sealed class AnimatorControllerProcessor : IAssetProcessor
 	private static void InitializeParameter(IAnimatorControllerParameter parameter, IAnimatorController controller, int paramIndex)
 	{
 		IValueConstant value = controller.Controller.Values.Data.ValueArray[paramIndex];
-		parameter.Name = controller.TOS[value.ID];
+		if (controller.TOS.TryGetValue(value.ID, out Utf8String? parameterName))
+		{
+			parameter.Name = parameterName;
+		}
+		else
+		{
+			parameter.Name = new Utf8String($"Parameter_{value.ID}");
+			Logger.Warning(LogCategory.Processing, $"AnimatorController '{controller.Name}' parameter #{paramIndex} references missing or ambiguous name ID {value.ID}.");
+		}
 		AnimatorControllerParameterType type = value.GetTypeValue();
 		switch (type)
 		{
 			case AnimatorControllerParameterType.Trigger:
-				parameter.DefaultBool = controller.Controller.DefaultValues.Data.BoolValues[(int)value.Index];
-				break;
-
 			case AnimatorControllerParameterType.Bool:
-				parameter.DefaultBool = controller.Controller.DefaultValues.Data.BoolValues[(int)value.Index];
+				if (TryGetDefaultValue(controller.Controller.DefaultValues.Data.BoolValues, value.Index, out bool defaultBool))
+				{
+					parameter.DefaultBool = defaultBool;
+				}
+				else
+				{
+					Logger.Warning(LogCategory.Processing, $"AnimatorController '{controller.Name}' parameter '{parameter.Name}' references missing default bool value #{value.Index}.");
+				}
 				break;
 
 			case AnimatorControllerParameterType.Int:
-				parameter.DefaultInt = controller.Controller.DefaultValues.Data.IntValues[(int)value.Index];
+				if (TryGetDefaultValue(controller.Controller.DefaultValues.Data.IntValues, value.Index, out int defaultInt))
+				{
+					parameter.DefaultInt = defaultInt;
+				}
+				else
+				{
+					Logger.Warning(LogCategory.Processing, $"AnimatorController '{controller.Name}' parameter '{parameter.Name}' references missing default int value #{value.Index}.");
+				}
 				break;
 
 			case AnimatorControllerParameterType.Float:
-				parameter.DefaultFloat = controller.Controller.DefaultValues.Data.FloatValues[(int)value.Index];
+				if (TryGetDefaultValue(controller.Controller.DefaultValues.Data.FloatValues, value.Index, out float defaultFloat))
+				{
+					parameter.DefaultFloat = defaultFloat;
+				}
+				else
+				{
+					Logger.Warning(LogCategory.Processing, $"AnimatorController '{controller.Name}' parameter '{parameter.Name}' references missing default float value #{value.Index}.");
+				}
 				break;
 
 			default:
-				throw new NotSupportedException($"Parameter type '{type}' isn't supported");
+				Logger.Warning(LogCategory.Processing, $"AnimatorController '{controller.Name}' parameter '{parameter.Name}' has unsupported parameter type '{type}'. Its serialized type is preserved, but no default value was assigned.");
+				break;
 		}
 		parameter.Type = (int)type;
 		if (parameter.Has_Controller())
 		{
 			parameter.Controller.SetAsset(controller.Collection, controller);
 		}
+	}
+
+	private static bool TryGetDefaultValue<T>(AccessListBase<T> values, uint index, out T value) where T : notnull
+	{
+		if (index < (uint)values.Count)
+		{
+			value = values[(int)index];
+			return true;
+		}
+
+		value = default!;
+		return false;
 	}
 }

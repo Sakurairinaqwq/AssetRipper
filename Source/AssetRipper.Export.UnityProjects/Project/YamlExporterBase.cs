@@ -10,14 +10,31 @@ public abstract class YamlExporterBase : IAssetExporter
 
 	public bool Export(IExportContainer container, IUnityObjectBase asset, string path, FileSystem fileSystem)
 	{
-		using Stream fileStream = fileSystem.File.Create(path);
-		using InvariantStreamWriter streamWriter = new InvariantStreamWriter(fileStream, UTF8);
-		YamlWriter writer = new();
-		ProjectYamlWalker walker = new(container);
-		YamlDocument doc = walker.ExportYamlDocument(asset);
-		writer.AddDocument(doc);
-		writer.Write(streamWriter);
-		return true;
+		string temporaryPath = AtomicExportFile.CreateTemporarySiblingPath(fileSystem, path);
+		bool committed = false;
+		try
+		{
+			using (Stream fileStream = fileSystem.File.Create(temporaryPath))
+			using (InvariantStreamWriter streamWriter = new(fileStream, UTF8))
+			{
+				YamlWriter writer = new();
+				ProjectYamlWalker walker = new(container);
+				YamlDocument doc = walker.ExportYamlDocument(asset);
+				writer.AddDocument(doc);
+				writer.Write(streamWriter);
+			}
+
+			fileSystem.File.Move(temporaryPath, path, overwrite: true);
+			committed = true;
+			return true;
+		}
+		finally
+		{
+			if (!committed)
+			{
+				AtomicExportFile.TryDelete(fileSystem, temporaryPath);
+			}
+		}
 	}
 
 	public void Export(IExportContainer container, IUnityObjectBase asset, string path, FileSystem fileSystem, Action<IExportContainer, IUnityObjectBase, string, FileSystem>? callback)
@@ -28,18 +45,35 @@ public abstract class YamlExporterBase : IAssetExporter
 
 	public bool Export(IExportContainer container, IEnumerable<IUnityObjectBase> assets, string path, FileSystem fileSystem)
 	{
-		using Stream fileStream = fileSystem.File.Create(path);
-		using InvariantStreamWriter streamWriter = new InvariantStreamWriter(fileStream, UTF8);
-		YamlWriter writer = new();
-		writer.WriteHead(streamWriter);
-		ProjectYamlWalker walker = new(container);
-		foreach (IUnityObjectBase asset in assets)
+		string temporaryPath = AtomicExportFile.CreateTemporarySiblingPath(fileSystem, path);
+		bool committed = false;
+		try
 		{
-			YamlDocument doc = walker.ExportYamlDocument(asset);
-			writer.WriteDocument(doc);
+			using (Stream fileStream = fileSystem.File.Create(temporaryPath))
+			using (InvariantStreamWriter streamWriter = new(fileStream, UTF8))
+			{
+				YamlWriter writer = new();
+				writer.WriteHead(streamWriter);
+				ProjectYamlWalker walker = new(container);
+				foreach (IUnityObjectBase asset in assets)
+				{
+					YamlDocument doc = walker.ExportYamlDocument(asset);
+					writer.WriteDocument(doc);
+				}
+				writer.WriteTail(streamWriter);
+			}
+
+			fileSystem.File.Move(temporaryPath, path, overwrite: true);
+			committed = true;
+			return true;
 		}
-		writer.WriteTail(streamWriter);
-		return true;
+		finally
+		{
+			if (!committed)
+			{
+				AtomicExportFile.TryDelete(fileSystem, temporaryPath);
+			}
+		}
 	}
 
 	public void Export(IExportContainer container, IEnumerable<IUnityObjectBase> assets, string path, FileSystem fileSystem, Action<IExportContainer, IUnityObjectBase, string, FileSystem>? callback)

@@ -68,13 +68,11 @@ public static class ExportIdHandler
 	/// Generate a random export id.
 	/// </summary>
 	/// <param name="asset"></param>
-	/// <param name="duplicateChecker"></param>
+	/// <param name="seed">The deterministic seed within the export collection.</param>
 	/// <returns></returns>
 	public static long GetPseudoRandomExportId(IUnityObjectBase asset, int seed)
 	{
 		ArgumentNullException.ThrowIfNull(asset);
-
-		// We don't bother checking for duplicates here, as the probability of a collision is extremely low.
 
 		long exportID;
 		if (asset.Collection.Version.GreaterThanOrEquals(5, 5))
@@ -108,6 +106,18 @@ public static class ExportIdHandler
 		}
 
 		return exportID;
+	}
+
+	internal static long ReserveNextId(IUnityObjectBase asset, HashSet<long> usedIds, ref int seed)
+	{
+		bool use64Bit = asset.Collection.Version.GreaterThanOrEquals(5, 5);
+		long id;
+		do
+		{
+			id = use64Bit ? GetPseudoRandomValue64(seed++) : GetPseudoRandomValue32(seed++);
+		}
+		while (!usedIds.Add(id));
+		return id;
 	}
 
 	/// <summary>

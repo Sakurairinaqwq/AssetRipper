@@ -137,22 +137,31 @@ public class ExportHandler
 		yield return new PackageManifestPostExporter();
 		yield return new StreamingAssetsPostExporter();
 		yield return new DllPostExporter();
+		yield return new ManagedReferenceDataPostExporter();
 		yield return new PathIdMapExporter();
 	}
 
 	public GameData LoadAndProcess(IReadOnlyList<string> paths, FileSystem fileSystem)
 	{
 		GameData gameData = Load(paths, fileSystem);
-		if (gameData.GameBundle.HasAnyAssetCollections())
+		try
 		{
-			Process(gameData);
+			if (gameData.GameBundle.HasAnyAssetCollections())
+			{
+				Process(gameData);
+			}
+			return gameData;
 		}
-		return gameData;
+		catch
+		{
+			gameData.Dispose();
+			throw;
+		}
 	}
 
 	public void LoadProcessAndExport(IReadOnlyList<string> inputPaths, string outputPath, FileSystem fileSystem)
 	{
-		GameData gameData = LoadAndProcess(inputPaths, fileSystem);
+		using GameData gameData = LoadAndProcess(inputPaths, fileSystem);
 		Export(gameData, outputPath, fileSystem);
 	}
 

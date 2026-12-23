@@ -26,6 +26,28 @@ public class DirectBitmapTests
 		await Assert.That(bitmap.Bits.ToArray().SequenceEqual(CreatePixelData(0, 2, 1, 3))).IsTrue();
 	}
 
+	[Test]
+	public async Task RectangularTransposeSwapsDimensionsAndTransposesEveryLayer()
+	{
+		DirectBitmap<ColorRGBA<byte>, byte> bitmap = new(2, 3, 2, CreatePixelData(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11));
+
+		bitmap.Transpose();
+
+		await Assert.That((bitmap.Width, bitmap.Height, bitmap.Depth)).IsEqualTo((3, 2, 2));
+		await Assert.That(bitmap.Bits.ToArray().SequenceEqual(CreatePixelData(0, 2, 4, 1, 3, 5, 6, 8, 10, 7, 9, 11))).IsTrue();
+	}
+
+	[Test]
+	public async Task RectangularRotate90PreservesPixelsWithSwappedDimensions()
+	{
+		DirectBitmap<ColorRGBA<byte>, byte> bitmap = new(2, 3, 1, CreatePixelData(0, 1, 2, 3, 4, 5));
+
+		bitmap.Rotate90();
+
+		await Assert.That((bitmap.Width, bitmap.Height)).IsEqualTo((3, 2));
+		await Assert.That(bitmap.Bits.ToArray().SequenceEqual(CreatePixelData(4, 2, 0, 5, 3, 1))).IsTrue();
+	}
+
 	private static byte[] CreatePixelData(params byte[] pixelValues)
 	{
 		byte[] data = new byte[pixelValues.Length * Unsafe.SizeOf<ColorRGBA<byte>>()];

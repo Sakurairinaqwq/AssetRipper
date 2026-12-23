@@ -16,6 +16,7 @@ public class ShaderExportCollection : AssetExportCollection<IShader>
 	protected override IUnityObjectBase CreateImporter(IExportContainer container)
 	{
 		IShaderImporter importer = ShaderImporter.Create(container.File, container.ExportVersion);
+		CopyDefaultTextures(importer);
 		if (importer.Has_NonModifiableTextures() && Asset.Has_NonModifiableTextures())
 		{
 			PPtrConverter converter = new(Asset, importer);
@@ -31,5 +32,33 @@ public class ShaderExportCollection : AssetExportCollection<IShader>
 			importer.AssetBundleName_R = Asset.AssetBundleName;
 		}
 		return importer;
+	}
+
+	private void CopyDefaultTextures(IShaderImporter importer)
+	{
+		if (!Asset.Has_DefaultTextures() || Asset.DefaultTextures is not { Count: > 0 } defaultTextures)
+		{
+			return;
+		}
+
+		PPtrConverter converter = new(Asset, importer);
+		if (importer.Has_DefaultTextures_AssetList_AssetPair_Utf8String_PPtr_Texture_5())
+		{
+			foreach ((Utf8String name, IPPtr_Texture texture) in defaultTextures)
+			{
+				var pair = importer.DefaultTextures_AssetList_AssetPair_Utf8String_PPtr_Texture_5.AddNew();
+				pair.Key = name;
+				pair.Value.CopyValues(texture, converter);
+			}
+		}
+		else if (importer.Has_DefaultTextures_AssetList_AssetPair_Utf8String_PPtr_Texture_3_5())
+		{
+			foreach ((Utf8String name, IPPtr_Texture texture) in defaultTextures)
+			{
+				var pair = importer.DefaultTextures_AssetList_AssetPair_Utf8String_PPtr_Texture_3_5.AddNew();
+				pair.Key = name;
+				pair.Value.CopyValues(texture, converter);
+			}
+		}
 	}
 }

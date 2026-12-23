@@ -136,9 +136,27 @@ public abstract class AccessDictionaryBase<TKey, TValue> : IReadOnlyCollection<A
 		get => GetSinglePairForKey(key).Value;
 		set
 		{
-			if (TryGetSinglePairForKey(key, out AccessPairBase<TKey, TValue>? pair))
+			ArgumentNullException.ThrowIfNull(key);
+
+			int hash = key.GetHashCode();
+			AccessPairBase<TKey, TValue>? matchingPair = null;
+			for (int i = Count - 1; i >= 0; i--)
 			{
-				pair.Value = value;
+				TKey storedKey = GetKey(i);
+				if (storedKey.GetHashCode() == hash && key.Equals(storedKey))
+				{
+					if (matchingPair is not null)
+					{
+						throw new InvalidOperationException($"Key matches more than one pair: {key}");
+					}
+
+					matchingPair = GetPair(i);
+				}
+			}
+
+			if (matchingPair is not null)
+			{
+				matchingPair.Value = value;
 			}
 			else
 			{

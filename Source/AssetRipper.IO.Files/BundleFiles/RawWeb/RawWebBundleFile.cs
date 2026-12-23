@@ -8,6 +8,8 @@ namespace AssetRipper.IO.Files.BundleFiles.RawWeb;
 
 public abstract class RawWebBundleFile<THeader> : FileContainer where THeader : RawWebBundleHeader, new()
 {
+	internal const int MaxInMemoryWebChunkSize = 50 * 1024 * 1024;
+
 	public THeader Header { get; } = new();
 	public DirectoryInfo<RawWebNode> DirectoryInfo { get; set; } = new();
 
@@ -21,7 +23,17 @@ public abstract class RawWebBundleFile<THeader> : FileContainer where THeader : 
 			throw new Exception($"Read {headerSize} but expected {Header.HeaderSize} bytes while reading the raw/web bundle header.");
 		}
 		ReadRawWebMetadata(stream, out Stream dataStream, out long metadataOffset);//ReadBlocksAndDirectory
-		ReadRawWebData(dataStream, metadataOffset);//also ReadBlocksAndDirectory
+		try
+		{
+			ReadRawWebData(dataStream, metadataOffset);//also ReadBlocksAndDirectory
+		}
+		finally
+		{
+			if (!ReferenceEquals(dataStream, stream))
+			{
+				dataStream.Dispose();
+			}
+		}
 	}
 
 	public override void Write(Stream stream)
@@ -44,13 +56,35 @@ public abstract class RawWebBundleFile<THeader> : FileContainer where THeader : 
 		else if (typeof(THeader) == typeof(WebBundleHeader))
 		{
 			// read only last chunk
+			if (Header.Scenes.Length == 0)
+			{
+				throw new InvalidDataException("Web bundle does not contain a data chunk.");
+			}
 			BundleScene chunkInfo = Header.Scenes[^1];
-			dataStream = new MemoryStream(new byte[chunkInfo.DecompressedSize]);
-			LzmaCompression.DecompressLzmaSizeStream(stream, chunkInfo.CompressedSize, dataStream);
-			metadataOffset = 0;
+			long compressedBytesRemaining = stream.Length - stream.Position;
+			if (chunkInfo.CompressedSize > compressedBytesRemaining)
+			{
+				throw new InvalidDataException("Web bundle data chunk exceeds the available compressed stream.");
+			}
+			SmartStream decompressedStream = CreateWebChunkStream(chunkInfo.DecompressedSize);
+			dataStream = decompressedStream;
+			try
+			{
+				LzmaCompression.DecompressLzmaSizeStream(stream, chunkInfo.CompressedSize, dataStream);
+				if (decompressedStream.Length != chunkInfo.DecompressedSize)
+				{
+					throw new InvalidDataException($"Web bundle data chunk decompressed to {decompressedStream.Length} bytes, but {chunkInfo.DecompressedSize} bytes were declared.");
+				}
 
-			dataStream.Position = 0;
-			ReadMetadata(dataStream, metadataSize);
+				metadataOffset = 0;
+				dataStream.Position = 0;
+				ReadMetadata(dataStream, metadataSize);
+			}
+			catch
+			{
+				decompressedStream.Dispose();
+				throw;
+			}
 		}
 		else
 		{
@@ -58,12 +92,40 @@ public abstract class RawWebBundleFile<THeader> : FileContainer where THeader : 
 		}
 	}
 
+	internal static SmartStream CreateWebChunkStream(uint decompressedSize)
+	{
+		return decompressedSize > MaxInMemoryWebChunkSize
+			? SmartStream.CreateTemp()
+			: SmartStream.CreateMemory();
+	}
+
 	private void ReadMetadata(Stream stream, int metadataSize)
 	{
+		if (metadataSize < 0)
+		{
+			throw new InvalidDataException("Bundle metadata size cannot be negative.");
+		}
 		long metadataPosition = stream.Position;
+		if (metadataPosition < 0 || metadataPosition > stream.Length || metadataSize > stream.Length - metadataPosition)
+		{
+			throw new InvalidDataException("Bundle metadata range exceeds the available stream.");
+		}
+		long metadataEnd = metadataSize == 0 ? stream.Length : metadataPosition + metadataSize;
 		using (EndianReader reader = new EndianReader(stream, EndianType.BigEndian))
 		{
-			DirectoryInfo = DirectoryInfo<RawWebNode>.Read(reader);
+			int count = reader.ReadInt32();
+			long remainingBytes = metadataEnd - reader.BaseStream.Position;
+			if (count < 0 || remainingBytes < 0 || count > remainingBytes / RawWebNode.MinimumSerializedSize)
+			{
+				throw new InvalidDataException($"Invalid raw/web bundle node count: {count}.");
+			}
+
+			RawWebNode[] nodes = new RawWebNode[count];
+			for (int i = 0; i < count; i++)
+			{
+				nodes[i] = RawWebNode.Read(reader, metadataEnd);
+			}
+			DirectoryInfo = new DirectoryInfo<RawWebNode> { Nodes = nodes };
 			reader.AlignStream();
 		}
 		if (metadataSize > 0)
@@ -79,8 +141,25 @@ public abstract class RawWebBundleFile<THeader> : FileContainer where THeader : 
 	{
 		foreach (RawWebNode entry in DirectoryInfo.Nodes)
 		{
-			byte[] buffer = new byte[entry.Size];
-			stream.Position = metadataOffset + entry.Offset;
+			if (metadataOffset < 0 || metadataOffset > stream.Length
+				|| entry.Offset < 0 || entry.Size < 0
+				|| entry.Offset > stream.Length - metadataOffset
+				|| entry.Size > stream.Length - metadataOffset - entry.Offset
+				|| entry.Size > Array.MaxLength)
+			{
+				throw new InvalidDataException($"Raw/web resource '{entry.Path}' exceeds the available data stream.");
+			}
+
+			long entryPosition = metadataOffset + entry.Offset;
+			if (stream is SmartStream smartStream)
+			{
+				using SmartStream partialStream = smartStream.CreatePartial(entryPosition, entry.Size);
+				AddResourceFile(new ResourceFile(partialStream, FilePath, entry.Path));
+				continue;
+			}
+
+			byte[] buffer = new byte[(int)entry.Size];
+			stream.Position = entryPosition;
 			stream.ReadExactly(buffer);
 			ResourceFile file = new ResourceFile(buffer, FilePath, entry.Path);
 			AddResourceFile(file);

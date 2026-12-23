@@ -4,6 +4,7 @@ using AssetRipper.IO.Files;
 using AssetRipper.IO.Files.ResourceFiles;
 using AssetRipper.IO.Files.SerializedFiles;
 using AssetRipper.IO.Files.SerializedFiles.Parser;
+using System.Runtime.CompilerServices;
 
 namespace AssetRipper.Assets.Bundles;
 
@@ -12,6 +13,8 @@ namespace AssetRipper.Assets.Bundles;
 /// </summary>
 public abstract class Bundle : IDisposable
 {
+	private static readonly ConditionalWeakTable<ResourceFile, ArchiveResourcePathCache> ArchiveResourcePaths = new();
+
 	/// <summary>
 	/// The parent <see cref="Bundle"/> of this Bundle.
 	/// </summary>
@@ -40,6 +43,11 @@ public abstract class Bundle : IDisposable
 	/// </summary>
 	public IReadOnlyList<FailedFile> FailedFiles => failedFiles;
 	private readonly List<FailedFile> failedFiles = [];
+
+	/// <summary>
+	/// Changes whenever a collection in this bundle changes an export identity field.
+	/// </summary>
+	internal int CollectionIdentityRevision { get; private set; }
 
 	public bool AnyFailed => failedFiles.Count > 0 || bundles.Any(bundle => bundle.AnyFailed);
 
@@ -182,6 +190,14 @@ public abstract class Bundle : IDisposable
 				}
 			}
 
+			foreach (Bundle bundle in currentBundle.Bundles)
+			{
+				if (bundle != bundleToExclude && bundle.Bundles.Count > 0 && TryResolveFromChildBundles(bundle, name, null) is { } collection)
+				{
+					return collection;
+				}
+			}
+
 			return null;
 		}
 	}
@@ -200,6 +216,23 @@ public abstract class Bundle : IDisposable
 
 		string originalName = name;
 		string fixedName = SpecialFileNames.FixFileIdentifier(name);
+		if (NormalizeArchivePath(originalName) is { } archivePath)
+		{
+			Bundle? archiveBundleToExclude = null;
+			Bundle? archiveCurrentBundle = this;
+			while (archiveCurrentBundle is not null)
+			{
+				ResourceFile? archiveResource = TryResolveArchiveFromResources(archiveCurrentBundle, archivePath)
+					?? TryResolveArchiveFromChildBundles(archiveCurrentBundle, archivePath, archiveBundleToExclude);
+				if (archiveResource is not null)
+				{
+					return archiveResource;
+				}
+
+				archiveBundleToExclude = archiveCurrentBundle;
+				archiveCurrentBundle = archiveCurrentBundle.Parent;
+			}
+		}
 
 		Bundle? bundleToExclude = null;
 		Bundle? currentBundle = this;
@@ -218,6 +251,57 @@ public abstract class Bundle : IDisposable
 		}
 
 		return null;
+
+		static ResourceFile? TryResolveArchiveFromResources(Bundle currentBundle, string archivePath)
+		{
+			foreach (ResourceFile resource in currentBundle.Resources)
+			{
+				if (GetArchivePath(resource) is { } resourceArchivePath
+					&& string.Equals(resourceArchivePath, archivePath, StringComparison.Ordinal))
+				{
+					return resource;
+				}
+			}
+
+			return null;
+		}
+
+		static string? GetArchivePath(ResourceFile resource)
+		{
+			string resourceName = resource.Name;
+			if (!resourceName.StartsWith("archive:/", StringComparison.OrdinalIgnoreCase))
+			{
+				return null;
+			}
+
+			ArchiveResourcePathCache cache = ArchiveResourcePaths.GetValue(
+				resource,
+				static resourceFile => new ArchiveResourcePathCache(resourceFile.Name));
+			return cache.GetPath(resourceName);
+		}
+
+		static ResourceFile? TryResolveArchiveFromChildBundles(Bundle currentBundle, string archivePath, Bundle? bundleToExclude)
+		{
+			foreach (Bundle bundle in currentBundle.Bundles)
+			{
+				if (bundle != bundleToExclude && TryResolveArchiveFromResources(bundle, archivePath) is { } resource)
+				{
+					return resource;
+				}
+			}
+
+			foreach (Bundle bundle in currentBundle.Bundles)
+			{
+				if (bundle != bundleToExclude
+					&& bundle.Bundles.Count > 0
+					&& TryResolveArchiveFromChildBundles(bundle, archivePath, null) is { } resource)
+				{
+					return resource;
+				}
+			}
+
+			return null;
+		}
 
 		/// <summary>
 		/// Attempts to resolve a ResourceFile with the specified name in the specified Bundle's Resources.
@@ -257,11 +341,59 @@ public abstract class Bundle : IDisposable
 				}
 			}
 
+			foreach (Bundle bundle in currentBundle.Bundles)
+			{
+				if (bundle != bundleToExclude && bundle.Bundles.Count > 0 && TryResolveFromChildBundles(bundle, originalName, fixedName, null) is { } resource)
+				{
+					return resource;
+				}
+			}
+
 			return null;
 		}
 	}
 
 	protected virtual ResourceFile? ResolveExternalResource(string originalName) => null;
+
+	private sealed class ArchiveResourcePathCache
+	{
+		private ArchiveResourcePathState state;
+
+		public ArchiveResourcePathCache(string sourceName)
+		{
+			state = new ArchiveResourcePathState(sourceName, NormalizeArchivePath(sourceName));
+		}
+
+		public string? GetPath(string sourceName)
+		{
+			ArchiveResourcePathState currentState = Volatile.Read(ref state);
+			if (ReferenceEquals(currentState.SourceName, sourceName))
+			{
+				return currentState.ArchivePath;
+			}
+
+			lock (this)
+			{
+				currentState = state;
+				if (!ReferenceEquals(currentState.SourceName, sourceName))
+				{
+					currentState = new ArchiveResourcePathState(sourceName, NormalizeArchivePath(sourceName));
+					Volatile.Write(ref state, currentState);
+				}
+				return currentState.ArchivePath;
+			}
+		}
+	}
+
+	private sealed record ArchiveResourcePathState(string SourceName, string? ArchivePath);
+
+	private static string? NormalizeArchivePath(string path)
+	{
+		const string archivePrefix = "archive:/";
+		return path.StartsWith(archivePrefix, StringComparison.OrdinalIgnoreCase)
+			? path.Replace('\\', '/').ToLowerInvariant()
+			: null;
+	}
 
 	/// <summary>
 	/// Adds a ResourceFile to this Bundle.
@@ -292,6 +424,8 @@ public abstract class Bundle : IDisposable
 		}
 	}
 
+	internal void NotifyCollectionIdentityChanged() => CollectionIdentityRevision++;
+
 	/// <summary>
 	/// Adds a child Bundle to this Bundle.
 	/// </summary>
@@ -300,6 +434,14 @@ public abstract class Bundle : IDisposable
 	{
 		if (bundle.Parent is null)
 		{
+			for (Bundle? ancestor = this; ancestor is not null; ancestor = ancestor.Parent)
+			{
+				if (ReferenceEquals(ancestor, bundle))
+				{
+					throw new ArgumentException("Adding this bundle would create a cycle.", nameof(bundle));
+				}
+			}
+
 			if (IsCompatibleBundle(bundle))
 			{
 				bundles.Add(bundle);

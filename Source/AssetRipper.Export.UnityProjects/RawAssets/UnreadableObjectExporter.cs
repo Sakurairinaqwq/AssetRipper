@@ -35,20 +35,32 @@ internal class UnreadableObjectExporter : IAssetExporter
 
 	public bool Export(IExportContainer container, IEnumerable<IUnityObjectBase> assets, string path, FileSystem fileSystem)
 	{
-		bool success = true;
-		foreach (IUnityObjectBase? asset in assets)
+		using IEnumerator<IUnityObjectBase> enumerator = assets.GetEnumerator();
+		if (!enumerator.MoveNext())
 		{
-			success &= Export(container, asset, path, fileSystem);
+			return true;
 		}
-		return success;
+		IUnityObjectBase asset = enumerator.Current;
+		if (enumerator.MoveNext())
+		{
+			return false;
+		}
+		return Export(container, asset, path, fileSystem);
 	}
 
 	public void Export(IExportContainer container, IEnumerable<IUnityObjectBase> assets, string path, FileSystem fileSystem, Action<IExportContainer, IUnityObjectBase, string, FileSystem>? callback)
 	{
-		foreach (IUnityObjectBase asset in assets)
+		using IEnumerator<IUnityObjectBase> enumerator = assets.GetEnumerator();
+		if (!enumerator.MoveNext())
 		{
-			Export(container, asset, path, fileSystem, callback);
+			return;
 		}
+		IUnityObjectBase asset = enumerator.Current;
+		if (enumerator.MoveNext())
+		{
+			throw new NotSupportedException("Raw object export supports only one asset per output file.");
+		}
+		Export(container, asset, path, fileSystem, callback);
 	}
 
 	public AssetType ToExportType(IUnityObjectBase asset)

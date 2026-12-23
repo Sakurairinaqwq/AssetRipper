@@ -40,4 +40,16 @@ public class GetUniqueNameTests
 			await Assert.That(new VirtualFileSystem().GetUniqueName("/dir", "A文", 4)).IsEqualTo("A文");
 		}
 	}
+
+	[Test]
+	public async Task DirectoriesOccupyOriginalAndSuffixedFileNames()
+	{
+		VirtualFileSystem fileSystem = new();
+		fileSystem.Directory.Create("/dir/name.ext");
+		fileSystem.Directory.Create("/dir/name_0.ext");
+
+		string uniqueName = fileSystem.GetUniqueName("/dir", "name.ext", FileSystem.MaxFileNameLength);
+
+		await Assert.That(uniqueName).IsEqualTo("name_1.ext");
+	}
 }

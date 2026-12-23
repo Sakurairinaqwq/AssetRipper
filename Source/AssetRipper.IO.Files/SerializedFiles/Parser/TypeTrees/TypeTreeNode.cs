@@ -57,8 +57,8 @@ public sealed record class TypeTreeNode : IEquatable<TypeTreeNode?>
 		}
 		else
 		{
-			Type = reader.ReadStringZeroTerm();
-			Name = reader.ReadStringZeroTerm();
+			Type = reader.ReadStringZeroTermWithinMetadata();
+			Name = reader.ReadStringZeroTermWithinMetadata();
 			ByteSize = reader.ReadInt32();
 			Index = reader.ReadInt32();
 			TypeFlags = reader.ReadInt32();

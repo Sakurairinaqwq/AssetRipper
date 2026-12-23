@@ -6,8 +6,10 @@ using SharpCompress.Common;
 
 namespace AssetRipper.Import.Structure;
 
-internal static class ZipExtractor
+internal sealed class ZipExtractor(FileSystem fileSystem) : IDisposable
 {
+	private readonly List<string> temporaryDirectories = [];
+
 	private const string ZipExtension = ".zip";
 	private const string ApkExtension = ".apk";
 	private const string ApksExtension = ".apks";
@@ -22,68 +24,80 @@ internal static class ZipExtractor
 	private const uint ZipEmptyMagic = 0x06054B50;
 	private const uint ZipSpannedMagic = 0x08074B50;
 
-	public static List<string> Process(IEnumerable<string> paths, FileSystem fileSystem)
+	public List<string> Process(IEnumerable<string> paths)
 	{
 		List<string> result = [];
 		foreach (string path in paths)
 		{
-			switch (GetFileExtension(path, fileSystem))
+			string? extension = GetFileExtension(path, fileSystem);
+			bool nested = extension is ApksExtension or ApkPlusExtension or XapkExtension;
+			if ((!nested && extension is not (ZipExtension or ApkExtension or ObbExtension or VpkExtension or IpaExtension or XapExtension or AppxExtension))
+				|| !HasCompatibleMagic(path, fileSystem))
 			{
-				case ZipExtension:
-				case ApkExtension:
-				case ObbExtension:
-				case VpkExtension:
-				case IpaExtension:
-				case XapExtension:
-				case AppxExtension:
-					result.Add(ExtractZip(path, fileSystem));
-					break;
-				case ApksExtension:
-				case ApkPlusExtension:
-				case XapkExtension:
-					result.Add(ExtractXapk(path, fileSystem));
-					break;
-				default:
-					result.Add(path);
-					break;
+				result.Add(path);
+				continue;
 			}
+
+			string outputDirectory = fileSystem.Directory.CreateTemporary();
+			temporaryDirectories.Add(outputDirectory);
+			if (nested)
+			{
+				ExtractXapk(path, outputDirectory);
+			}
+			else
+			{
+				DecompressZipArchive(path, outputDirectory, fileSystem);
+			}
+			result.Add(outputDirectory);
 		}
 		return result;
 	}
 
-	private static string ExtractZip(string zipFilePath, FileSystem fileSystem)
+	private void ExtractXapk(string xapkFilePath, string outputDirectory)
 	{
-		if (!HasCompatibleMagic(zipFilePath, fileSystem))
-		{
-			return zipFilePath;
-		}
-
-		string outputDirectory = fileSystem.Directory.CreateTemporary();
-		DecompressZipArchive(zipFilePath, outputDirectory, fileSystem);
-		return outputDirectory;
-	}
-
-	private static string ExtractXapk(string xapkFilePath, FileSystem fileSystem)
-	{
-		if (!HasCompatibleMagic(xapkFilePath, fileSystem))
-		{
-			return xapkFilePath;
-		}
-
 		string intermediateDirectory = fileSystem.Directory.CreateTemporary();
-		string outputDirectory = fileSystem.Directory.CreateTemporary();
-		DecompressZipArchive(xapkFilePath, intermediateDirectory, fileSystem);
-		foreach (string filePath in fileSystem.Directory.GetFiles(intermediateDirectory))
+		try
 		{
-			if (GetFileExtension(filePath, fileSystem) == ApkExtension)
+			DecompressZipArchive(xapkFilePath, intermediateDirectory, fileSystem);
+			foreach (string filePath in fileSystem.Directory.EnumerateFiles(intermediateDirectory, "*", SearchOption.AllDirectories))
 			{
-				DecompressZipArchive(filePath, outputDirectory, fileSystem);
+				if (GetFileExtension(filePath, fileSystem) == ApkExtension)
+				{
+					DecompressZipArchive(filePath, outputDirectory, fileSystem);
+				}
 			}
 		}
-		return outputDirectory;
+		finally
+		{
+			TryDeleteTemporaryDirectory(intermediateDirectory);
+		}
 	}
 
-	private static void DecompressZipArchive(string zipFilePath, string outputDirectory, FileSystem fileSystem)
+	public void Dispose()
+	{
+		foreach (string directory in temporaryDirectories)
+		{
+			TryDeleteTemporaryDirectory(directory);
+		}
+		temporaryDirectories.Clear();
+	}
+
+	private void TryDeleteTemporaryDirectory(string directory)
+	{
+		try
+		{
+			if (fileSystem.Directory.Exists(directory))
+			{
+				fileSystem.Directory.Delete(directory);
+			}
+		}
+		catch (Exception exception)
+		{
+			Logger.Warning(LogCategory.Import, $"Failed to clean up temporary extraction directory '{directory}': {exception.Message}");
+		}
+	}
+
+	internal static void DecompressZipArchive(string zipFilePath, string outputDirectory, FileSystem fileSystem)
 	{
 		Logger.Info(LogCategory.Import, $"Decompressing files...{Environment.NewLine}\tFrom: {zipFilePath}{Environment.NewLine}\tTo: {outputDirectory}");
 		using Stream stream = fileSystem.File.OpenRead(zipFilePath);
@@ -109,27 +123,30 @@ internal static class ZipExtractor
 
 		string directory = fileSystem.Path.GetDirectoryName(entry.Key ?? throw new NullReferenceException("Entry Key is null")) ?? throw new NullReferenceException("Directory is null");
 		string fullDirectory = fileSystem.Path.GetFullPath(fileSystem.Path.Join(fullOutputDirectory, directory));
+		if (!IsPathWithinDirectory(fileSystem, fullOutputDirectory, fullDirectory))
+		{
+			throw new ExtractionException("Entry is trying to create a directory outside of the destination directory.");
+		}
 
 		if (!fileSystem.Directory.Exists(fullDirectory))
 		{
-			if (!fullDirectory.StartsWith(fullOutputDirectory, StringComparison.Ordinal))
-			{
-				throw new ExtractionException("Entry is trying to create a directory outside of the destination directory.");
-			}
-
 			fileSystem.Directory.Create(fullDirectory);
 		}
-		filePath = fileSystem.Path.Join(fullDirectory, fileName);
+		// Archive entries can normalize to the same platform filename. Preserve every
+		// payload by allocating a deterministic unique name instead of truncating an
+		// earlier entry through File.Create.
+		if (!entry.IsDirectory)
+		{
+			fileName = fileSystem.GetUniqueName(fullDirectory, fileName, FileSystem.MaxFileNameLength);
+		}
+		filePath = fileSystem.Path.GetFullPath(fileSystem.Path.Join(fullDirectory, fileName));
+		if (!IsPathWithinDirectory(fileSystem, fullOutputDirectory, filePath))
+		{
+			throw new ExtractionException("Entry is trying to create a file or directory outside of the destination directory.");
+		}
 
 		if (!entry.IsDirectory)
 		{
-			filePath = fileSystem.Path.GetFullPath(filePath);
-
-			if (!filePath.StartsWith(fullOutputDirectory, StringComparison.Ordinal))
-			{
-				throw new ExtractionException("Entry is trying to write a file outside of the destination directory.");
-			}
-
 			using Stream stream = fileSystem.File.Create(filePath);
 			entry.WriteTo(stream);
 		}
@@ -139,11 +156,20 @@ internal static class ZipExtractor
 		}
 	}
 
+	private static bool IsPathWithinDirectory(FileSystem fileSystem, string directory, string path)
+	{
+		string relativePath = fileSystem.Path.GetRelativePath(directory, path);
+		return !fileSystem.Path.IsPathRooted(relativePath)
+			&& relativePath != ".."
+			&& !relativePath.StartsWith("../", StringComparison.Ordinal)
+			&& !relativePath.StartsWith("..\\", StringComparison.Ordinal);
+	}
+
 	private static string? GetFileExtension(string path, FileSystem fileSystem)
 	{
 		if (fileSystem.File.Exists(path))
 		{
-			return fileSystem.Path.GetExtension(path);
+			return fileSystem.Path.GetExtension(path).ToLowerInvariant();
 		}
 		else
 		{

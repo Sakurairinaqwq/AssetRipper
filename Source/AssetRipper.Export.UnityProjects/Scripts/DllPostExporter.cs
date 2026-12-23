@@ -1,5 +1,6 @@
 ﻿using AsmResolver.DotNet;
 using AssetRipper.Export.Configuration;
+using AssetRipper.Export.UnityProjects.Project;
 using AssetRipper.Import.Logging;
 using AssetRipper.Import.Structure.Assembly.Managers;
 using AssetRipper.Processing;
@@ -16,11 +17,22 @@ public class DllPostExporter : IPostExporter
 		if (assemblies.Length != 0)
 		{
 			string outputDirectory = fileSystem.Path.Join(settings.AuxiliaryFilesPath, "GameAssemblies");
+			if (!PostExporterPathGuard.IsSafeOutputPath(fileSystem, settings, outputDirectory, "the game assemblies directory"))
+			{
+				return;
+			}
 
 			fileSystem.Directory.Create(outputDirectory);
 			foreach (AssemblyDefinition assembly in assemblies)
 			{
-				string filepath = fileSystem.Path.Join(outputDirectory, SpecialFileNames.AddAssemblyFileExtension(assembly.Name!));
+				string assemblyName = assembly.Name?.ToString() ?? string.Empty;
+				string fileName = ScriptExportCollectionBase.GetUniqueAssemblyFileName(fileSystem, outputDirectory, assemblyName);
+				string filepath = fileSystem.Path.Join(outputDirectory, fileName);
+				if (!PostExporterPathGuard.IsSafeOutputPath(fileSystem, settings, filepath, "a game assembly"))
+				{
+					continue;
+				}
+
 				assemblyManager.SaveAssembly(assembly, filepath, fileSystem);
 			}
 		}

@@ -28,23 +28,30 @@ public sealed class YamlStreamedAssetExportCollection : AssetExportCollection<IU
 			return base.ExportInner(container, filePath, dirPath, fileSystem);
 		}
 
-		bool result;
 		mesh.StreamData.GetValues(out Utf8String path, out ulong offset, out uint size);
-		if (mesh.VertexData.Data.Length != 0)
+		bool hasVertexData = mesh.VertexData.Data.Length != 0;
+		try
 		{
+			if (!hasVertexData && mesh.StreamData.IsSet())
+			{
+				byte[]? data = mesh.StreamData.GetContent(mesh.Collection);
+				if (data.IsNullOrEmpty())
+				{
+					return false;
+				}
+				mesh.VertexData.Data = data;
+			}
 			mesh.StreamData.ClearValues();
-			result = base.ExportInner(container, filePath, dirPath, fileSystem);
+			return base.ExportInner(container, filePath, dirPath, fileSystem);
 		}
-		else
+		finally
 		{
-			mesh.VertexData.Data = mesh.StreamData.GetContent(mesh.Collection);
-			mesh.StreamData.ClearValues();
-			result = base.ExportInner(container, filePath, dirPath, fileSystem);
-			mesh.VertexData.Data = [];
+			if (!hasVertexData)
+			{
+				mesh.VertexData.Data = [];
+			}
+			mesh.StreamData.SetValues(path, offset, size);
 		}
-		mesh.StreamData.SetValues(path, offset, size);
-
-		return result;
 	}
 
 	private bool ExportTexture(IExportContainer container, string filePath, string dirPath, IImageTexture texture, FileSystem fileSystem)
@@ -54,27 +61,29 @@ public sealed class YamlStreamedAssetExportCollection : AssetExportCollection<IU
 			return base.ExportInner(container, filePath, dirPath, fileSystem);
 		}
 
-		bool result;
 		texture.StreamData_C189.GetValues(out Utf8String path, out ulong offset, out uint size);
-		if (texture.ImageData_C189.Length != 0)
+		bool hasImageData = texture.ImageData_C189.Length != 0;
+		try
 		{
-			texture.StreamData_C189.ClearValues();
-			result = base.ExportInner(container, filePath, dirPath, fileSystem);
-		}
-		else
-		{
-			byte[]? data = texture.StreamData_C189.GetContent(texture.Collection);
-			if (data.IsNullOrEmpty())
+			if (!hasImageData)
 			{
-				return false;
+				byte[]? data = texture.StreamData_C189.GetContent(texture.Collection);
+				if (data.IsNullOrEmpty())
+				{
+					return false;
+				}
+				texture.ImageData_C189 = data;
 			}
-			texture.ImageData_C189 = data;
 			texture.StreamData_C189.ClearValues();
-			result = base.ExportInner(container, filePath, dirPath, fileSystem);
-			texture.ImageData_C189 = [];
+			return base.ExportInner(container, filePath, dirPath, fileSystem);
 		}
-		texture.StreamData_C189.SetValues(path, offset, size);
-
-		return result;
+		finally
+		{
+			if (!hasImageData)
+			{
+				texture.ImageData_C189 = [];
+			}
+			texture.StreamData_C189.SetValues(path, offset, size);
+		}
 	}
 }

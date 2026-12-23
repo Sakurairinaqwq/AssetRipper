@@ -23,6 +23,8 @@ public class ScriptableObjectProcessor : IAssetProcessor
 
 		List<IMonoBehaviour> timelineAssets = new();
 		List<IMonoBehaviour> postProcessProfiles = new();
+		Dictionary<IMonoBehaviour, HashSet<IMonoBehaviour>> timelineChildrenByRoot = new();
+		Dictionary<IMonoBehaviour, HashSet<IMonoBehaviour>> profileChildrenByRoot = new();
 
 		foreach (IMonoBehaviour monoBehaviour in gameData.GameBundle.FetchAssets().OfType<IMonoBehaviour>())
 		{
@@ -43,14 +45,18 @@ public class ScriptableObjectProcessor : IAssetProcessor
 
 		foreach (IMonoBehaviour timelineAsset in timelineAssets)
 		{
-			foreach (IMonoBehaviour child in FindTimelineAssetChildren(timelineAsset))
+			HashSet<IMonoBehaviour> children = FindTimelineAssetChildren(timelineAsset);
+			timelineChildrenByRoot.Add(timelineAsset, children);
+			foreach (IMonoBehaviour child in children)
 			{
 				AddChild(uniqueAssets, nonuniqueAssets, child);
 			}
 		}
 		foreach (IMonoBehaviour postProcessProfile in postProcessProfiles)
 		{
-			foreach (IMonoBehaviour child in FindPostProcessProfileChildren(postProcessProfile))
+			HashSet<IMonoBehaviour> children = FindPostProcessProfileChildren(postProcessProfile);
+			profileChildrenByRoot.Add(postProcessProfile, children);
+			foreach (IMonoBehaviour child in children)
 			{
 				AddChild(uniqueAssets, nonuniqueAssets, child);
 			}
@@ -62,13 +68,13 @@ public class ScriptableObjectProcessor : IAssetProcessor
 		{
 			ScriptableObjectGroup group = CreateGroup(collection, timelineAsset);
 			group.FileExtension = "playable";
-			group.Children.AddRange(FindTimelineAssetChildren(timelineAsset).Where(uniqueAssets.Contains));
+			group.Children.AddRange(timelineChildrenByRoot[timelineAsset].Where(uniqueAssets.Contains));
 			group.SetMainAsset();
 		}
 		foreach (IMonoBehaviour postProcessProfile in postProcessProfiles)
 		{
 			ScriptableObjectGroup group = CreateGroup(collection, postProcessProfile);
-			group.Children.AddRange(FindPostProcessProfileChildren(postProcessProfile).Where(uniqueAssets.Contains));
+			group.Children.AddRange(profileChildrenByRoot[postProcessProfile].Where(uniqueAssets.Contains));
 			group.SetMainAsset();
 		}
 	}
@@ -96,7 +102,7 @@ public class ScriptableObjectProcessor : IAssetProcessor
 		return collection.CreateAsset(-1, root, static (assetInfo, root) => new ScriptableObjectGroup(assetInfo, root));
 	}
 
-	private static IEnumerable<IMonoBehaviour> FindTimelineAssetChildren(IMonoBehaviour root)
+	private static HashSet<IMonoBehaviour> FindTimelineAssetChildren(IMonoBehaviour root)
 	{
 		SerializableStructure? structure = root.LoadStructure();
 		if (structure is null)
@@ -166,7 +172,7 @@ public class ScriptableObjectProcessor : IAssetProcessor
 		return children;
 	}
 
-	private static IEnumerable<IMonoBehaviour> FindPostProcessProfileChildren(IMonoBehaviour root)
+	private static HashSet<IMonoBehaviour> FindPostProcessProfileChildren(IMonoBehaviour root)
 	{
 		SerializableStructure? structure = root.LoadStructure();
 		if (structure is null)

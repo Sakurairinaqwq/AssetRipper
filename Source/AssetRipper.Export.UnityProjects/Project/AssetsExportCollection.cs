@@ -52,7 +52,9 @@ public abstract class AssetsExportCollection<T> : AssetExportCollection<T> where
 
 	protected virtual long GenerateExportID(IUnityObjectBase asset)
 	{
-		return ExportIdHandler.GetPseudoRandomExportId(asset, m_exportIDs.Count);
+		m_usedIds ??= [0, ExportIdHandler.GetMainExportID(Asset)];
+		long id = ExportIdHandler.GetPseudoRandomExportId(asset, m_exportIDs.Count);
+		return m_usedIds.Add(id) ? id : ExportIdHandler.ReserveNextId(asset, m_usedIds, ref m_fallbackSeed);
 	}
 
 	/// <summary>
@@ -62,13 +64,13 @@ public abstract class AssetsExportCollection<T> : AssetExportCollection<T> where
 	/// <returns><see langword="true"/> if the <paramref name="asset"/> is added to the <see cref="AssetExportCollection{T}"/> object; <see langword="false"/> if the <paramref name="asset"/> is already present.</returns>
 	protected bool AddAsset(IUnityObjectBase? asset)
 	{
-		if (asset is null || asset == (IUnityObjectBase)Asset)
+		if (asset is null || asset == (IUnityObjectBase)Asset || m_exportIDs.ContainsKey(asset))
 		{
 			return false;
 		}
 
-		long exportID = GenerateExportID(asset);
-		return m_exportIDs.TryAdd(asset, exportID);
+		m_exportIDs.Add(asset, GenerateExportID(asset));
+		return true;
 	}
 
 	protected void AddAssets(IEnumerable<IUnityObjectBase?> assets)
@@ -86,4 +88,6 @@ public abstract class AssetsExportCollection<T> : AssetExportCollection<T> where
 	/// A one-to-one dictionary of export id's
 	/// </summary>
 	private readonly Dictionary<IUnityObjectBase, long> m_exportIDs = new();
+	private HashSet<long>? m_usedIds;
+	private int m_fallbackSeed;
 }

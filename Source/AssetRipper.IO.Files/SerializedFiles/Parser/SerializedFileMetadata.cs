@@ -47,13 +47,37 @@ public sealed class SerializedFileMetadata
 
 	public void Read(SmartStream stream, SerializedFileHeader header)
 	{
-		bool swapEndianess = ReadSwapEndianess(stream, header);
-		EndianType endianess = swapEndianess ? EndianType.BigEndian : EndianType.LittleEndian;
-		using SerializedReader reader = new SerializedReader(stream, endianess, header.Version);
-		Read(reader, header.DataOffset);
+		Read((Stream)stream, header);
 	}
 
-	private bool ReadSwapEndianess(SmartStream stream, SerializedFileHeader header)
+	internal void Read(Stream stream, SerializedFileHeader header)
+	{
+		bool swapEndianess = ReadSwapEndianess(stream, header);
+		EndianType endianess = swapEndianess ? EndianType.BigEndian : EndianType.LittleEndian;
+		if (header.FileSize < 0 || header.FileSize > stream.Length || header.DataOffset < 0
+			|| header.MetadataSize < 0 || header.MetadataSize > header.FileSize)
+		{
+			throw new InvalidDataException("The serialized file has invalid header offsets or sizes.");
+		}
+
+		// In older files, object data precedes the metadata. In newer files, metadata precedes object data.
+		long objectDataEnd = IsMetadataAtTheEnd(header.Version) ? header.FileSize - header.MetadataSize : header.FileSize;
+		long objectDataSize = objectDataEnd - header.DataOffset;
+		if (objectDataSize < 0 || objectDataEnd > stream.Length)
+		{
+			throw new InvalidDataException("The serialized file has an invalid object data range.");
+		}
+		long metadataEnd = IsMetadataAtTheEnd(header.Version) ? header.FileSize : stream.Position + header.MetadataSize;
+		if (metadataEnd < stream.Position || metadataEnd > stream.Length
+			|| (!IsMetadataAtTheEnd(header.Version) && metadataEnd > header.DataOffset))
+		{
+			throw new InvalidDataException("The serialized file has an invalid metadata range.");
+		}
+		using SerializedReader reader = new SerializedReader(stream, endianess, header.Version, metadataEnd);
+		Read(reader, header.DataOffset, objectDataSize);
+	}
+
+	private bool ReadSwapEndianess(Stream stream, SerializedFileHeader header)
 	{
 		if (HasEndian(header.Version))
 		{
@@ -73,11 +97,11 @@ public sealed class SerializedFileMetadata
 		}
 	}
 
-	private void Read(SerializedReader reader, long dataOffset)
+	private void Read(SerializedReader reader, long dataOffset, long dataSize)
 	{
 		if (HasSignature(reader.Generation))
 		{
-			string signature = reader.ReadStringZeroTerm();
+			string signature = reader.ReadStringZeroTermWithinMetadata();
 			if (!UnityVersion.TryParse(signature, out UnityVersion version, out _))
 			{
 				// Assume version is stripped if it can't be parsed.
@@ -100,7 +124,7 @@ public sealed class SerializedFileMetadata
 			LongFileID = reader.ReadUInt32();
 		}
 
-		Object = reader.ReadObjectInfoArray(LongFileID != 0, Types, dataOffset);
+		Object = reader.ReadObjectInfoArray(LongFileID != 0, Types, dataOffset, dataSize);
 
 		if (HasScriptTypes(reader.Generation))
 		{
@@ -115,11 +139,7 @@ public sealed class SerializedFileMetadata
 		}
 		if (reader.Generation >= FormatVersion.SharedSubtreeSupport)
 		{
-			int count = reader.ReadInt32();
-			if (count < 0 || count > (reader.BaseStream.Length - reader.BaseStream.Position) / 20)
-			{
-				throw new InvalidDataException($"Invalid shared subtree count: {count}.");
-			}
+			int count = reader.ReadCount(minimumEntrySize: 20, "shared subtree");
 			SharedSubtrees = new TypeTree[count];
 			for (int i = 0; i < count; i++)
 			{
@@ -131,7 +151,7 @@ public sealed class SerializedFileMetadata
 		}
 		if (HasUserInformation(reader.Generation))
 		{
-			UserInformation = reader.ReadStringZeroTerm();
+			UserInformation = reader.ReadStringZeroTermWithinMetadata();
 		}
 	}
 
@@ -173,7 +193,7 @@ public sealed class SerializedFileMetadata
 			writer.Write(LongFileID);
 		}
 
-		writer.WriteObjectInfoArray(Object);
+		writer.WriteObjectInfoArray(Object, LongFileID != 0);
 
 		if (HasScriptTypes(writer.Generation))
 		{

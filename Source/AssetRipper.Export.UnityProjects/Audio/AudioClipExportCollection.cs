@@ -1,4 +1,4 @@
-﻿using AssetRipper.Assets;
+using AssetRipper.Assets;
 using AssetRipper.Export.Modules.Audio;
 using AssetRipper.Import.Logging;
 using AssetRipper.SourceGenerated.Classes.ClassID_83;
@@ -7,44 +7,74 @@ namespace AssetRipper.Export.UnityProjects.Audio;
 
 public sealed class AudioClipExportCollection : AudioExportCollection
 {
-	private readonly string fileExtension;
-	public AudioClipExportCollection(AudioClipExporter assetExporter, IAudioClip asset, string fileExtension) : base(assetExporter, asset)
+	private readonly bool preferWav;
+	private byte[]? preparedData;
+	private string? fileExtension;
+	private string? preparationMessage;
+	private bool preparationAttempted;
+
+	public AudioClipExportCollection(AudioClipExporter assetExporter, IAudioClip asset, bool preferWav) : base(assetExporter, asset)
 	{
-		this.fileExtension = fileExtension;
+		this.preferWav = preferWav;
+	}
+
+	public override bool Export(IExportContainer container, string projectDirectory, FileSystem fileSystem)
+	{
+		try
+		{
+			return base.Export(container, projectDirectory, fileSystem);
+		}
+		finally
+		{
+			preparedData = null;
+			fileExtension = null;
+			preparationMessage = null;
+			preparationAttempted = false;
+		}
 	}
 
 	protected override bool ExportInner(IExportContainer container, string filePath, string dirPath, FileSystem fileSystem)
 	{
-		if (!TryDecodeAudioData(out byte[]? data, out string? message))
+		if (!TryPrepareAudioData())
 		{
-			Logger.Error(LogCategory.Export, message);
+			Logger.Error(LogCategory.Export, preparationMessage ?? "Audio data preparation failed.");
 			return false;
 		}
-		else
-		{
-			fileSystem.File.WriteAllBytes(filePath, data);
-			return true;
-		}
+
+		fileSystem.File.WriteAllBytes(filePath, preparedData!);
+		return true;
 	}
 
-	private bool TryDecodeAudioData([NotNullWhen(true)] out byte[]? decodedData, [NotNullWhen(false)] out string? message)
+	private bool TryPrepareAudioData()
 	{
-		if (AudioClipDecoder.TryDecode(Asset, out decodedData, out string? fileExtension, out message))
+		if (preparationAttempted)
 		{
-			if (fileExtension is "ogg" && this.fileExtension is "wav")
-			{
-				decodedData = AudioConverter.OggToWav(decodedData);
-			}
-			return true;
+			return preparedData is not null;
 		}
-		else
+
+		preparationAttempted = true;
+		if (!AudioClipDecoder.TryDecode(Asset, out byte[]? decodedData, out string? decodedExtension, out preparationMessage))
 		{
 			return false;
 		}
+
+		if (preferWav && decodedExtension is "ogg")
+		{
+			byte[] wavData = AudioConverter.OggToWav(decodedData);
+			if (wavData.Length > 0)
+			{
+				decodedData = wavData;
+				decodedExtension = "wav";
+			}
+		}
+
+		preparedData = decodedData;
+		fileExtension = decodedExtension;
+		return true;
 	}
 
 	protected override string GetExportExtension(IUnityObjectBase asset)
 	{
-		return fileExtension;
+		return TryPrepareAudioData() ? fileExtension! : "audioClip";
 	}
 }

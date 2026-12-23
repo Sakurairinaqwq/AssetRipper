@@ -1,4 +1,5 @@
 ﻿using AssetRipper.SourceGenerated.Classes.ClassID_1045;
+using AssetRipper.Processing.Scenes;
 using AssetRipper.SourceGenerated.Extensions;
 using AssetRipper.SourceGenerated.Subclasses.Scene;
 
@@ -12,17 +13,28 @@ public sealed class EditorBuildSettingsExportCollection : ManagerExportCollectio
 
 	public override bool Export(IExportContainer container, string projectDirectory, FileSystem fileSystem)
 	{
-		SetSceneGuidValues((IEditorBuildSettings)Asset, container);
+		ResolveScenes((IEditorBuildSettings)Asset, container);
 		return base.Export(container, projectDirectory, fileSystem);
 	}
 
-	private static void SetSceneGuidValues(IEditorBuildSettings editorBuildSettings, IExportContainer container)
+	private static void ResolveScenes(IEditorBuildSettings editorBuildSettings, IExportContainer container)
 	{
 		foreach (IScene scene in editorBuildSettings.Scenes)
 		{
+			if (!SceneHelpers.TryGetScenePath(scene.Path.String, out string? scenePath))
+			{
+				continue;
+			}
+
+			UnityGuid guid = container.ScenePathToGUID(scenePath);
+			if (guid.IsZero)
+			{
+				continue;
+			}
+			scene.Path = scenePath + ".unity";
 			if (scene.Has_Guid())
 			{
-				scene.Guid.CopyValues(container.ScenePathToGUID(Path.ChangeExtension(scene.Path, null)));
+				scene.Guid.CopyValues(guid);
 			}
 		}
 	}

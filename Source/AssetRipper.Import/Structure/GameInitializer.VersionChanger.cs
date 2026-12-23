@@ -2,6 +2,7 @@
 using AssetRipper.Assets.Cloning;
 using AssetRipper.Assets.Collections;
 using AssetRipper.Assets.Generics;
+using AssetRipper.Import.Logging;
 using AssetRipper.Import.Structure.Assembly.Serializable;
 using AssetRipper.SourceGenerated;
 using AssetRipper.SourceGenerated.Classes.ClassID_0;
@@ -39,6 +40,8 @@ internal sealed partial record class GameInitializer
 				list.Clear();
 				list.EnsureCapacity(collection.Count);
 				list.AddRange(collection);
+				List<(IUnityObjectBase Original, IUnityObjectBase Replacement)> replacements = new(list.Count);
+				bool conversionSucceeded = true;
 				foreach (IUnityObjectBase original in list)
 				{
 					if (original is not IObject)
@@ -53,7 +56,22 @@ internal sealed partial record class GameInitializer
 					}
 
 					replacement.CopyValues(original);
-					HandleDifferingFields(original, replacement, targetVersion);
+					if (!HandleDifferingFields(original, replacement, targetVersion))
+					{
+						conversionSucceeded = false;
+						break;
+					}
+					replacements.Add((original, replacement));
+				}
+
+				if (!conversionSucceeded)
+				{
+					Logger.Warning(LogCategory.Import, $"Could not fully migrate collection '{collection.Name}' to Unity {targetVersion}. The collection and its original asset versions were preserved.");
+					continue;
+				}
+
+				foreach ((IUnityObjectBase _, IUnityObjectBase replacement) in replacements)
+				{
 					collection.ReplaceAsset(replacement);
 				}
 
@@ -61,7 +79,7 @@ internal sealed partial record class GameInitializer
 			}
 		}
 
-		private static void HandleDifferingFields(IUnityObjectBase original, IUnityObjectBase replacement, UnityVersion targetVersion)
+		private static bool HandleDifferingFields(IUnityObjectBase original, IUnityObjectBase replacement, UnityVersion targetVersion)
 		{
 			if (original is IRenderer renderer)
 			{
@@ -117,7 +135,6 @@ internal sealed partial record class GameInitializer
 			else if (original is IGameObject gameObject)
 			{
 				IGameObject newGameObject = (IGameObject)replacement;
-				PPtrConverter converter = new(gameObject, newGameObject);
 				if (newGameObject.Components.Count > 0 && newGameObject.Components[0].Has_ClassID() && !gameObject.Components[0].Has_ClassID())
 				{
 					foreach (IComponentPair pair in newGameObject.Components)
@@ -139,34 +156,51 @@ internal sealed partial record class GameInitializer
 				Debug.Assert(mesh.Collection == newMesh.Collection);
 
 				// Vertex data
-				if (mesh.VertexData.Data.Length > 0 && (targetVersion.LessThan(2018, 2) || mesh.Collection.Version.LessThan(2018, 2)))
+				bool hasStreamedVertexData = mesh.Has_StreamData()
+					&& mesh.VertexData.IsSet(mesh.StreamData)
+					&& mesh.StreamData.Size <= Array.MaxLength
+					&& mesh.StreamData.CheckIntegrity(mesh.Collection);
+				bool requiresVertexDataMigration = targetVersion.LessThan(2018, 2) || mesh.Collection.Version.LessThan(2018, 2);
+				bool hasOversizedStreamedVertexData = mesh.Has_StreamData()
+					&& mesh.VertexData.IsSet(mesh.StreamData)
+					&& mesh.StreamData.Size > Array.MaxLength;
+				if (requiresVertexDataMigration && hasOversizedStreamedVertexData)
 				{
-					// Todo: handle StreamData
-
-					VertexDataBlob originalBlob = VertexDataBlob.Create(mesh);
-					MeshData meshData = originalBlob.ToMeshData();
-					if (mesh.Has_Skin() && !newMesh.Has_Skin())
+					Logger.Warning(LogCategory.Import, $"Could not migrate streamed vertex data for mesh '{mesh.Name}' because its payload exceeds the current array limit.");
+					return false;
+				}
+				if ((mesh.VertexData.Data.Length > 0 || hasStreamedVertexData) && requiresVertexDataMigration)
+				{
+					// CopyValues has already copied the source data and stream reference. Keep those
+					// original fields if malformed vertex metadata prevents a safe conversion.
+					if (TryCreateConvertedVertexData(mesh, newMesh, targetVersion, out MeshData meshData, out VertexDataBlob newBlob))
 					{
-						meshData = meshData with { Skin = mesh.Skin.Select(b => b.ToCommonClass()).ToArray() };
-					}
-					VertexDataBlob newBlob = VertexDataBlob.Create(meshData, targetVersion, newMesh.Collection.EndianType);
-					IVertexData vertexData = newMesh.VertexData;
-					vertexData.Data = newBlob.Data;
-					vertexData.VertexCount = (uint)newBlob.VertexCount;
-					if (vertexData.Has_Channels())
-					{
-						vertexData.Channels.Clear();
-						foreach (ChannelInfo channel in newBlob.Channels)
+						IVertexData vertexData = newMesh.VertexData;
+						vertexData.Data = newBlob.Data;
+						vertexData.VertexCount = (uint)newBlob.VertexCount;
+						if (vertexData.Has_Channels())
 						{
-							vertexData.Channels.AddNew().CopyValues(channel);
+							vertexData.Channels.Clear();
+							foreach (ChannelInfo channel in newBlob.Channels)
+							{
+								vertexData.Channels.AddNew().CopyValues(channel);
+							}
+						}
+						vertexData.SetStreams(newBlob.Streams);
+
+						if (newMesh.Has_MeshMetrics_0_() && !mesh.Has_MeshMetrics_0_())
+						{
+							newMesh.MeshMetrics_0_ = meshData.CalculateMeshMetric(0);
+							newMesh.MeshMetrics_1_ = meshData.CalculateMeshMetric(1);
+						}
+						if (newMesh.Has_StreamData())
+						{
+							newMesh.StreamData.ClearValues();
 						}
 					}
-					vertexData.SetStreams(newBlob.Streams);
-
-					if (newMesh.Has_MeshMetrics_0_() && !mesh.Has_MeshMetrics_0_())
+					else
 					{
-						newMesh.MeshMetrics_0_ = meshData.CalculateMeshMetric(0);
-						newMesh.MeshMetrics_1_ = meshData.CalculateMeshMetric(1);
+						return false;
 					}
 				}
 
@@ -192,9 +226,21 @@ internal sealed partial record class GameInitializer
 			else if (original is ITexture2D texture)
 			{
 				ITexture2D newTexture = (ITexture2D)replacement;
-				if (newTexture.TextureSettings_C28.Has_WrapU() && texture.TextureSettings_C28.Has_WrapMode())
+				if (texture.TextureSettings_C28.Has_WrapMode())
 				{
-					newTexture.TextureSettings_C28.WrapU = texture.TextureSettings_C28.WrapMode;
+					int wrapMode = texture.TextureSettings_C28.WrapMode;
+					if (newTexture.TextureSettings_C28.Has_WrapU())
+					{
+						newTexture.TextureSettings_C28.WrapU = wrapMode;
+					}
+					if (newTexture.TextureSettings_C28.Has_WrapV())
+					{
+						newTexture.TextureSettings_C28.WrapV = wrapMode;
+					}
+					if (newTexture.TextureSettings_C28.Has_WrapW())
+					{
+						newTexture.TextureSettings_C28.WrapW = wrapMode;
+					}
 				}
 				else if (newTexture.TextureSettings_C28.Has_WrapMode() && texture.TextureSettings_C28.Has_WrapU())
 				{
@@ -205,7 +251,7 @@ internal sealed partial record class GameInitializer
 				{
 					newTexture.CompleteImageSize_C28_UInt32 = (uint)texture.CompleteImageSize_C28_Int32;
 				}
-				else if (newTexture.Has_CompleteImageSize_C28_Int32() && texture.Has_CompleteImageSize_C28_UInt32() && texture.CompleteImageSize_C28_UInt32 < int.MaxValue)
+				else if (newTexture.Has_CompleteImageSize_C28_Int32() && texture.Has_CompleteImageSize_C28_UInt32() && texture.CompleteImageSize_C28_UInt32 <= int.MaxValue)
 				{
 					newTexture.CompleteImageSize_C28_Int32 = (int)texture.CompleteImageSize_C28_UInt32;
 				}
@@ -234,6 +280,59 @@ internal sealed partial record class GameInitializer
 					}
 				}
 			}
+			return true;
+		}
+
+		private static bool TryCreateConvertedVertexData(IMesh mesh, IMesh newMesh, UnityVersion targetVersion, out MeshData meshData, out VertexDataBlob newBlob)
+		{
+			try
+			{
+				meshData = VertexDataBlob.Create(mesh).ToMeshData();
+				if (meshData.Vertices.Length == 0)
+				{
+					newBlob = default;
+					return false;
+				}
+
+				if (mesh.Has_Skin() && !newMesh.Has_Skin())
+				{
+					meshData = meshData with { Skin = mesh.Skin.Select(b => b.ToCommonClass()).ToArray() };
+				}
+				newBlob = VertexDataBlob.Create(meshData, targetVersion, newMesh.Collection.EndianType);
+				return true;
+			}
+			catch (ArgumentException exception)
+			{
+				return PreserveOriginalVertexData(mesh, exception, out meshData, out newBlob);
+			}
+			catch (IndexOutOfRangeException exception)
+			{
+				return PreserveOriginalVertexData(mesh, exception, out meshData, out newBlob);
+			}
+			catch (OverflowException exception)
+			{
+				return PreserveOriginalVertexData(mesh, exception, out meshData, out newBlob);
+			}
+			catch (InvalidDataException exception)
+			{
+				return PreserveOriginalVertexData(mesh, exception, out meshData, out newBlob);
+			}
+			catch (EndOfStreamException exception)
+			{
+				return PreserveOriginalVertexData(mesh, exception, out meshData, out newBlob);
+			}
+			catch (NotSupportedException exception)
+			{
+				return PreserveOriginalVertexData(mesh, exception, out meshData, out newBlob);
+			}
+		}
+
+		private static bool PreserveOriginalVertexData(IMesh mesh, Exception exception, out MeshData meshData, out VertexDataBlob newBlob)
+		{
+			meshData = MeshData.Empty;
+			newBlob = default;
+			Logger.Warning(LogCategory.Import, $"Could not convert vertex data for mesh '{mesh.Name}'. The original vertex data and stream reference were preserved. Reason: {exception.Message}");
+			return false;
 		}
 
 		// We use an unsafe accessor to avoid the need for public access to the property backing field.

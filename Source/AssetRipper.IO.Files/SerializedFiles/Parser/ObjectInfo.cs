@@ -11,6 +11,11 @@ public struct ObjectInfo
 	/// 5.0.0unk and greater / Format Version at least 14
 	/// </summary>
 	public static bool IsLongID(FormatVersion generation) => generation >= FormatVersion.Unknown_14;
+
+	/// <summary>
+	/// Gets whether object identifiers use 64 bits for a serialized file generation and its legacy flag.
+	/// </summary>
+	public static bool IsLongID(FormatVersion generation, bool longFileID) => IsLongID(generation) || (longFileID && SerializedFileMetadata.HasLongFileID(generation));
 	/// <summary>
 	/// Less than 5.5.0 / Format Version less than 16
 	/// </summary>
@@ -36,11 +41,38 @@ public struct ObjectInfo
 	/// </summary>
 	public static bool HasLargeFilesSupport(FormatVersion generation) => generation >= FormatVersion.LargeFilesSupport;
 
-	internal void Read(SerializedReader reader, bool longFileID, ReadOnlySpan<SerializedType> types, long dataOffset)
+	internal static int GetMinimumSerializedSize(FormatVersion generation, bool longFileID)
+	{
+		int size = IsLongID(generation, longFileID) ? sizeof(long) : sizeof(int);
+		size += HasLargeFilesSupport(generation) ? sizeof(long) : sizeof(uint);
+		size += sizeof(int) * 2; // Object size and serialized type index or type ID.
+		if (HasClassID(generation))
+		{
+			size += sizeof(short);
+		}
+		if (HasScriptTypeIndex(generation))
+		{
+			size += sizeof(short);
+		}
+		else if (HasIsDestroyed(generation))
+		{
+			size += sizeof(ushort);
+		}
+		if (HasStripped(generation))
+		{
+			size += sizeof(bool);
+		}
+		return size;
+	}
+
+	internal void Read(SerializedReader reader, bool longFileID, ReadOnlySpan<SerializedType> types, long dataOffset, long dataSize)
 	{
 		if (IsLongID(reader.Generation))
 		{
 			reader.AlignStream();
+		}
+		if (IsLongID(reader.Generation, longFileID))
+		{
 			FileID = reader.ReadInt64();
 		}
 		else
@@ -64,6 +96,12 @@ public struct ObjectInfo
 
 		// Size of the object data.
 		int byteSize = reader.ReadInt32();
+		long streamLength = reader.BaseStream.Length;
+		if (byteSize < 0 || dataOffset < 0 || byteStart < 0 || dataSize < 0 || dataOffset > streamLength
+			|| dataSize > streamLength - dataOffset || byteStart > dataSize || byteSize > dataSize - byteStart)
+		{
+			throw new InvalidDataException($"Object data range exceeds the serialized file: offset {byteStart}, size {byteSize}.");
+		}
 
 		// Read object data
 		{
@@ -106,7 +144,7 @@ public struct ObjectInfo
 			Stripped = false;
 			stripped = null;
 		}
-		Type = GetSerializedType(types, stripped);
+		Type = GetSerializedType(types, stripped, reader.Generation);
 		if (Type is not null)
 		{
 			TypeID = Type.TypeID;
@@ -125,11 +163,14 @@ public struct ObjectInfo
 		}
 	}
 
-	internal readonly void Write(SerializedWriter writer, long byteStart)
+	internal readonly void Write(SerializedWriter writer, long byteStart, bool longFileID)
 	{
 		if (IsLongID(writer.Generation))
 		{
 			writer.AlignStream();
+		}
+		if (IsLongID(writer.Generation, longFileID))
+		{
 			writer.Write(FileID);
 		}
 		else
@@ -178,10 +219,18 @@ public struct ObjectInfo
 		return $"{ClassID}[{FileID}]";
 	}
 
-	private readonly SerializedType? GetSerializedType(ReadOnlySpan<SerializedType> types, bool? stripped)
+	private readonly SerializedType? GetSerializedType(ReadOnlySpan<SerializedType> types, bool? stripped, FormatVersion generation)
 	{
-		if (SerializedTypeIndex >= 0)
+		if (HasSerializedTypeIndex(generation))
 		{
+			if (SerializedTypeIndex == -1 && types.Length == 0)
+			{
+				return default;
+			}
+			if (SerializedTypeIndex < 0 || SerializedTypeIndex >= types.Length)
+			{
+				throw new InvalidDataException($"Invalid serialized type index {SerializedTypeIndex} for {types.Length} types.");
+			}
 			return types[SerializedTypeIndex];
 		}
 		else if (types.Length == 0)
@@ -209,7 +258,11 @@ public struct ObjectInfo
 					}
 				}
 			}
-			return result ?? throw new Exception($"Type with ID {TypeID} and stripped {Stripped} not found");
+			// Keep the object readable when a legacy file references a type that is
+			// absent from its type table. The raw object bytes and serialized IDs
+			// remain authoritative, and callers can still export it as an unknown
+			// object instead of losing the entire serialized file.
+			return result;
 		}
 	}
 

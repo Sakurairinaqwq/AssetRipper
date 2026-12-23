@@ -30,5 +30,9 @@ public abstract partial class YamlScalarNode
 
 	public static YamlScalarNode Create(Utf8String value) => new StringNode(value.String);
 
-	internal static YamlScalarNode CreatePlain(string value) => new StringNode(value, ScalarStyle.Plain);
+	internal static YamlScalarNode CreateKey(string value)
+	{
+		return value.Length == 0 ? new StringNode(value, ScalarStyle.SingleQuoted) : new StringNode(value);
+	}
+
 }

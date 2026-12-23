@@ -56,9 +56,10 @@ public sealed class AssetDictionary<TKey, TValue> : AccessDictionaryBase<TKey, T
 	/// <inheritdoc/>
 	public override void Add(TKey key, TValue value)
 	{
-		AssetPair<TKey, TValue> pair = AddNew();
+		AssetPair<TKey, TValue> pair = new();
 		pair.Key = key;
 		pair.Value = value;
+		Add(pair);
 	}
 
 	/// <inheritdoc/>
@@ -178,6 +179,7 @@ public sealed class AssetDictionary<TKey, TValue> : AccessDictionaryBase<TKey, T
 				if (found)
 				{
 					// We found more than one matching key
+					pair = null;
 					return false;
 				}
 				else
@@ -205,6 +207,7 @@ public sealed class AssetDictionary<TKey, TValue> : AccessDictionaryBase<TKey, T
 				if (found)
 				{
 					// We found more than one matching value
+					pair = null;
 					return false;
 				}
 				else

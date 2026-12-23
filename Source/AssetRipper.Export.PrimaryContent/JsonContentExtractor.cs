@@ -1,7 +1,6 @@
 ﻿using AssetRipper.Assets;
 using AssetRipper.Assets.Collections;
 using AssetRipper.Assets.Metadata;
-using System.Web;
 
 namespace AssetRipper.Export.PrimaryContent;
 
@@ -44,10 +43,10 @@ public class JsonContentExtractor : IContentExtractor
 			}
 			else
 			{
-				Writer.Write("{ \"m_Collection\": \"");
-				Writer.Write(HttpUtility.JavaScriptStringEncode(collection.Name));
-				Writer.Write("\", \"m_PathID\": ");
-				Writer.Write(pptr.PathID);
+				Writer.Write("{ \"m_Collection\": ");
+				WriteJsonString(targetCollection.Name);
+				Writer.Write(", \"m_PathID\": ");
+				WriteJsonInteger(pptr.PathID);
 				Writer.Write(" }");
 			}
 		}

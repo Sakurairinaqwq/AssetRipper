@@ -29,7 +29,7 @@
 		<PackageReference Include="AssetRipper.GUI.Web.Dependencies" Version="1.1.0" />
 		<PackageReference Include="AssetRipper.NativeDialogs" Version="1.1.2" />
 		<PackageReference Include="AssetRipper.Text.Html" Version="2.1.0" />
-		<PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="11.0.0" />
+		<PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="11.0.1" />
 		<PackageReference Include="Microsoft.OpenApi" Version="3.11.1" />
 		<PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.1" />
 		<PackageReference Include="Ookii.CommandLine" Version="5.0.0" />

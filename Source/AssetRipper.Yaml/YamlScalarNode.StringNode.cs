@@ -86,7 +86,7 @@ public abstract partial class YamlScalarNode
 									break;
 
 								default:
-									if (char.IsControl(c))
+									if (RequiresEscaping(c))
 									{
 										emitter.WriteRawUnicode(c);
 									}
@@ -108,13 +108,17 @@ public abstract partial class YamlScalarNode
 
 		private static ScalarStyle GetStringStyle(string value)
 		{
-			if (string.IsNullOrEmpty(value))
+			if (value.Length == 0)
 			{
-				return ScalarStyle.Plain;
+				return ScalarStyle.SingleQuoted;
 			}
-			else if (ContainsControlCharacter(value))
+			else if (ContainsCharacterRequiringEscaping(value))
 			{
 				return ScalarStyle.DoubleQuoted;
+			}
+			else if (IsImplicitYamlScalar(value))
+			{
+				return ScalarStyle.SingleQuoted;
 			}
 			else if (IllegalStringsRegex().IsMatch(value))
 			{
@@ -124,11 +128,11 @@ public abstract partial class YamlScalarNode
 			return ScalarStyle.Plain;
 		}
 
-		private static bool ContainsControlCharacter(ReadOnlySpan<char> span)
+		private static bool ContainsCharacterRequiringEscaping(ReadOnlySpan<char> span)
 		{
 			foreach (char c in span)
 			{
-				if (char.IsControl(c))
+				if (RequiresEscaping(c))
 				{
 					return true;
 				}
@@ -136,7 +140,37 @@ public abstract partial class YamlScalarNode
 			return false;
 		}
 
-		[GeneratedRegex("""(^\s)|(^-\s)|(^-$)|(^[\:\[\]'"*&!@#%{}?<>,\`])|([:@]\s)|(\s#)|([\n\r])|([:\s]$)""", RegexOptions.Compiled)]
+		private static bool RequiresEscaping(char value) => char.IsControl(value) || value is '\u2028' or '\u2029';
+
+		private static bool IsImplicitYamlScalar(string value)
+		{
+			if (value is "~" or "---" or "..."
+				or "null" or "Null" or "NULL"
+				or "true" or "True" or "TRUE"
+				or "false" or "False" or "FALSE"
+				or "y" or "Y" or "n" or "N"
+				or "yes" or "Yes" or "YES"
+				or "no" or "No" or "NO"
+				or "on" or "On" or "ON"
+				or "off" or "Off" or "OFF")
+			{
+				return true;
+			}
+			if (value[0] is not (>= '0' and <= '9' or '-' or '+' or '.'))
+			{
+				return false;
+			}
+			return ImplicitNumberRegex().IsMatch(value)
+				|| ImplicitDateRegex().IsMatch(value);
+		}
+
+		[GeneratedRegex("""(^\s)|(^-\s)|(^-$)|(^[\:\[\]'"*&!@#%{}?<>|,\`])|([\[\]{},])|([:@]\s)|(\s#)|([\n\r])|([:\s]$)""", RegexOptions.Compiled)]
 		private static partial Regex IllegalStringsRegex();
+
+		[GeneratedRegex("""^[-+]?(?:(?:[0-9][0-9_]*)(?:\.[0-9_]*)?(?:[eE][-+]?[0-9_]+)?|\.[0-9_]+(?:[eE][-+]?[0-9_]+)?|0x[0-9a-fA-F_]+|0b[01_]+|0[0-7_]+|[0-9][0-9_]*(?::[0-5]?[0-9])+(?:\.[0-9_]*)?|\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$""", RegexOptions.Compiled)]
+		private static partial Regex ImplicitNumberRegex();
+
+		[GeneratedRegex("""^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}(?:[Tt]|[ \t]+)[0-9]{1,2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:[ \t]*(?:Z|z|[-+][0-9]{1,2}(?::?[0-9]{2})?))?$|^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}$""", RegexOptions.Compiled)]
+		private static partial Regex ImplicitDateRegex();
 	}
 }

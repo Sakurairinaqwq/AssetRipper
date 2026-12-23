@@ -1,11 +1,19 @@
-﻿using AssetRipper.Assets;
+using AssetRipper.Assets;
 using AssetRipper.Assets.Bundles;
 using AssetRipper.Assets.Collections;
+using AssetRipper.Assets.Generics;
+using AssetRipper.Assets.IO;
+using AssetRipper.Assets.Metadata;
 using AssetRipper.Export.UnityProjects;
+using AssetRipper.IO.Endian;
+using AssetRipper.IO.Files.SerializedFiles;
+using AssetRipper.IO.Files.SerializedFiles.Parser;
 using AssetRipper.Primitives;
 using AssetRipper.Processing.Prefabs;
+using AssetRipper.SourceGenerated;
 using AssetRipper.SourceGenerated.Classes.ClassID_1;
 using AssetRipper.SourceGenerated.Classes.ClassID_1001;
+using AssetRipper.SourceGenerated.Classes.ClassID_4;
 using AssetRipper.SourceGenerated.Classes.ClassID_114;
 using AssetRipper.SourceGenerated.Extensions;
 using AssetRipper.Yaml;
@@ -83,8 +91,8 @@ public class StrippedAssetTests
 			  m_Enabled: 0
 			  m_EditorHideFlags: 0
 			  m_Script: {m_FileID: 0, m_PathID: 0, m_TargetClassID: 115}
-			  m_Name:
-			  m_EditorClassIdentifier:
+			  m_Name: ''
+			  m_EditorClassIdentifier: ''
 
 			""";
 
@@ -93,6 +101,69 @@ public class StrippedAssetTests
 		// However, that's unrelated to stripping, and there doesn't seem to be any issues arising from the difference.
 
 		await Assert.That(yaml.ReplaceLineEndings()).IsEqualTo(expected.ReplaceLineEndings());
+	}
+
+	[Test]
+	public async Task ImportedStrippedFlagFlowsThroughSceneHierarchyIntoYaml()
+	{
+		GameBundle bundle = new();
+		SerializedAssetCollection sourceCollection = CreateImportedStrippedCollection(bundle);
+		IGameObject root = sourceCollection.TryGetAsset<IGameObject>(1)!;
+		ITransform transform = sourceCollection.TryGetAsset<ITransform>(2)!;
+		root.AddComponent(ClassIDType.Transform, transform);
+		transform.GameObject_C4P = root;
+
+		SceneDefinition scene = SceneDefinition.FromName("ImportedStrippedScene");
+		scene.AddCollection(sourceCollection);
+		ProcessedAssetCollection hierarchyCollection = bundle.AddNewProcessedCollection("Generated Scene", UnityVersion.V_2022);
+		SceneHierarchyObject hierarchy = SceneHierarchyObject.Create(hierarchyCollection, scene);
+
+		await Assert.That(root.IsStripped()).IsTrue();
+		await Assert.That(transform.IsStripped()).IsTrue();
+		await Assert.That(GetYamlForAsset(root)).Contains("--- !u!1 &1 stripped");
+		await Assert.That(GetYamlForAsset(transform)).Contains("--- !u!4 &1 stripped");
+	}
+
+	[Test]
+	public async Task ImportedStrippedFlagFlowsThroughPrefabHierarchyIntoYaml()
+	{
+		GameBundle bundle = new();
+		SerializedAssetCollection sourceCollection = CreateImportedStrippedCollection(bundle);
+		IGameObject root = sourceCollection.TryGetAsset<IGameObject>(1)!;
+		ITransform transform = sourceCollection.TryGetAsset<ITransform>(2)!;
+		root.AddComponent(ClassIDType.Transform, transform);
+		transform.GameObject_C4P = root;
+
+		ProcessedAssetCollection hierarchyCollection = bundle.AddNewProcessedCollection("Generated Prefab", UnityVersion.V_2022);
+		IPrefabInstance prefab = hierarchyCollection.CreatePrefabInstance();
+		prefab.RootGameObjectP = root;
+		PrefabHierarchyObject hierarchy = PrefabHierarchyObject.Create(hierarchyCollection, root, prefab);
+
+		await Assert.That(root.IsStripped()).IsTrue();
+		await Assert.That(transform.IsStripped()).IsTrue();
+		await Assert.That(GetYamlForAsset(root)).Contains("--- !u!1 &1 stripped");
+		await Assert.That(GetYamlForAsset(transform)).Contains("--- !u!4 &1 stripped");
+	}
+
+	private static SerializedAssetCollection CreateImportedStrippedCollection(GameBundle bundle)
+	{
+		SerializedFileBuilder builder = new()
+		{
+			Generation = FormatVersion.SupportsStrippedObject,
+			Version = UnityVersion.V_2022,
+			EndianType = EndianType.LittleEndian,
+		};
+		builder.Objects.Add(new ObjectInfo { FileID = 1, TypeID = (int)ClassIDType.GameObject, SerializedTypeIndex = -1, Stripped = true });
+		builder.Objects.Add(new ObjectInfo { FileID = 2, TypeID = (int)ClassIDType.Transform, SerializedTypeIndex = -1, Stripped = true });
+		return bundle.AddCollectionFromSerializedFile(builder.Build(), new GeneratedAssetFactory());
+	}
+
+	private sealed class GeneratedAssetFactory : AssetFactoryBase
+	{
+		public override IUnityObjectBase? ReadAsset(AssetInfo assetInfo, ReadOnlyArraySegment<byte> assetData, SerializedType? assetType, SerializedFile file)
+		{
+			return AssetFactory.Create(assetInfo, file.Version);
+		}
 	}
 
 	private static string GetYamlForAsset(IUnityObjectBase asset)

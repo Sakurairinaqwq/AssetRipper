@@ -9,6 +9,7 @@ public sealed class SerializedFileBuilder
 	public FormatVersion Generation { get; set; }
 	public UnityVersion Version { get; set; }
 	public BuildTarget Platform { get; set; }
+	public uint LongFileID { get; set; }
 	public EndianType EndianType { get; set; }
 	public List<FileIdentifier> Dependencies { get; } = [];
 	public List<LocalSerializedObjectIdentifier> ScriptTypes { get; } = [];

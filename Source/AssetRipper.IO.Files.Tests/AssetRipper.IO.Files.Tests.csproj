@@ -8,11 +8,15 @@
 	</PropertyGroup>
 
 	<ItemGroup>
-		<PackageReference Include="TUnit" Version="1.90.6" />
+		<PackageReference Include="TUnit" Version="1.92.1" />
 	</ItemGroup>
 
 	<ItemGroup>
 		<ProjectReference Include="..\AssetRipper.IO.Files\AssetRipper.IO.Files.csproj" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<EmbeddedResource Include="Samples\arknights-2.5.04-custom-compression.unityfs" />
 	</ItemGroup>
 
 </Project>

@@ -35,14 +35,18 @@ public static class SwitchSwizzle
 	/// <returns>The smallest integer greater than or equal to <paramref name="a"/> divided by <paramref name="b"/>.</returns>
 	private static int CeilDivide(int a, int b)
 	{
-		return (a + b - 1) / b;
+		if (a < 0 || b <= 0)
+		{
+			throw new InvalidDataException("Invalid Switch texture dimensions.");
+		}
+		return checked((int)(((long)a + b - 1) / b));
 	}
 
 	public static byte[] Unswizzle(ITexture2D texture, byte[] data)
 	{
-		if (texture.ImageCount_C28 != 1)
+		if (texture.ImageCount_C28 <= 0)
 		{
-			return data;
+			throw new InvalidDataException($"Invalid Switch texture image count {texture.ImageCount_C28}.");
 		}
 
 		TextureFormat realFormat = GetCorrectedSwitchTextureFormat(texture.Format_C28E);
@@ -61,10 +65,17 @@ public static class SwitchSwizzle
 		Debug.Assert(blocksPerTexel > 0);
 		Size texelDimensions = new(blockDimensions.Width * blocksPerTexel, blockDimensions.Height);
 
-		byte[] newData = new byte[data.Length];
-
-		Debug.Assert(texture.PlatformBlob_C28 is not null && texture.PlatformBlob_C28.Length >= 12);
-		int texelHeight = GetTexelHeightByPlatformBlob(texture.PlatformBlob_C28, texture.Collection.EndianType);
+		byte[]? platformBlob = texture.PlatformBlob_C28;
+		if (platformBlob is null || platformBlob.Length < 12)
+		{
+			throw new InvalidDataException("Switch texture platform data is missing or truncated.");
+		}
+		int texelHeight = GetTexelHeightByPlatformBlob(platformBlob, texture.Collection.EndianType);
+		bool hasMipChain = texture.Mips;
+		if (texture.ImageCount_C28 > 1 || hasMipChain)
+		{
+			return UnswizzleMipChain(texture, data, realFormat, blockDimensions, blockByteSize, texelHeight);
+		}
 
 		Size paddedDimensions = GetPaddedTextureDimensions(texture.Width_C28, texture.Height_C28, texelDimensions.Width, texelDimensions.Height, texelHeight);
 
@@ -73,6 +84,21 @@ public static class SwitchSwizzle
 
 		int gobCountX = texelCountX / GobXTexelCount;
 		int gobCountY = texelCountY / GobYTexelCount;
+		long requiredDataLength;
+		try
+		{
+			requiredDataLength = checked((long)gobCountX * gobCountY * BlocksInGob * TexelByteSize);
+		}
+		catch (OverflowException exception)
+		{
+			throw new InvalidDataException("Switch texture dimensions exceed the supported data range.", exception);
+		}
+		if (requiredDataLength > data.Length)
+		{
+			throw new InvalidDataException($"Switch texture data is truncated. The swizzle layout requires {requiredDataLength} bytes, but only {data.Length} are available.");
+		}
+
+		byte[] newData = new byte[data.Length];
 
 		int srcPos = 0;
 		for (int i = 0; i < gobCountY / texelHeight; i++)
@@ -147,6 +173,219 @@ public static class SwitchSwizzle
 		return result;
 	}
 
+	private static byte[] UnswizzleMipChain(ITexture2D texture, byte[] data, TextureFormat realFormat, Size blockDimensions,
+		int swizzledBlockByteSize, int blockHeightMip0)
+	{
+		int layerCount = texture.ImageCount_C28;
+		if (texture.Has_MipCount_C28() && texture.MipCount_C28 < 0)
+		{
+			throw new InvalidDataException($"Invalid Switch texture mip count {texture.MipCount_C28}.");
+		}
+		int mipCount;
+		if (texture.Has_MipCount_C28() && texture.MipCount_C28 > 1)
+		{
+			mipCount = texture.MipCount_C28;
+		}
+		else if (texture.MipMap_C28)
+		{
+			int maximumDimension = Math.Max(texture.Width_C28, texture.Height_C28);
+			mipCount = 1;
+			while (maximumDimension > 1)
+			{
+				maximumDimension >>= 1;
+				mipCount++;
+			}
+		}
+		else
+		{
+			mipCount = 1;
+		}
+		if (mipCount > 32)
+		{
+			throw new InvalidDataException($"Invalid Switch texture mip count {mipCount}.");
+		}
+		if (swizzledBlockByteSize <= 0 || TexelByteSize % swizzledBlockByteSize != 0)
+		{
+			throw new InvalidDataException($"Unsupported Switch texture block size {swizzledBlockByteSize}.");
+		}
+
+		int blocksPerTexel = TexelByteSize / swizzledBlockByteSize;
+		List<MipLayout> mips = new(mipCount);
+		long swizzledMipChainSize = 0;
+		long linearMipChainSize = 0;
+		for (int mip = 0; mip < mipCount; mip++)
+		{
+			int mipWidthPixels = Math.Max(texture.Width_C28 >> mip, 1);
+			int mipHeightPixels = Math.Max(texture.Height_C28 >> mip, 1);
+			int mipWidthBlocks = CeilDivide(mipWidthPixels, blockDimensions.Width);
+			int mipHeightBlocks = CeilDivide(mipHeightPixels, blockDimensions.Height);
+			int mipBlockHeight = GetMipBlockHeight(mipHeightBlocks, blockHeightMip0);
+			long widthInGobs;
+			long heightInGobs;
+			long swizzledSize;
+			long correctedLinearSize;
+			long outputLinearSize;
+			try
+			{
+				widthInGobs = checked(((long)mipWidthBlocks * swizzledBlockByteSize + TexelByteSize * GobXTexelCount - 1)
+					/ (TexelByteSize * GobXTexelCount));
+				heightInGobs = checked(((long)mipHeightBlocks + GobYTexelCount * mipBlockHeight - 1)
+					/ (GobYTexelCount * mipBlockHeight) * mipBlockHeight);
+				swizzledSize = checked(widthInGobs * heightInGobs * BlocksInGob * TexelByteSize);
+				correctedLinearSize = checked((long)mipWidthBlocks * mipHeightBlocks * swizzledBlockByteSize);
+				int outputBlockByteSize = realFormat == texture.Format_C28E
+					? swizzledBlockByteSize
+					: swizzledBlockByteSize / 4 * 3;
+				outputLinearSize = checked((long)mipWidthBlocks * mipHeightBlocks * outputBlockByteSize);
+			}
+			catch (OverflowException exception)
+			{
+				throw new InvalidDataException("Switch texture mip layout exceeds the supported data range.", exception);
+			}
+
+			mips.Add(new MipLayout(mipWidthBlocks, mipHeightBlocks, mipBlockHeight,
+				checked((int)swizzledSize), checked((int)correctedLinearSize), checked((int)outputLinearSize)));
+			swizzledMipChainSize = checked(swizzledMipChainSize + swizzledSize);
+			linearMipChainSize = checked(linearMipChainSize + outputLinearSize);
+		}
+
+		int alignedLayerBlockHeight = GetMipBlockHeight(CeilDivide(texture.Height_C28, blockDimensions.Height), blockHeightMip0);
+		long sourceLayerStride;
+		long outputLayerStride;
+		long outputLength;
+		try
+		{
+			long layerAlignment = checked((long)alignedLayerBlockHeight * BlocksInGob * TexelByteSize);
+			sourceLayerStride = checked(((swizzledMipChainSize + layerAlignment - 1) / layerAlignment) * layerAlignment);
+			int serializedImageSize = texture.ActualImageSize;
+			outputLayerStride = serializedImageSize > 0 ? serializedImageSize : linearMipChainSize;
+			if (outputLayerStride < linearMipChainSize)
+			{
+				throw new InvalidDataException(
+					$"Switch texture image size {outputLayerStride} is smaller than its {linearMipChainSize}-byte mip chain.");
+			}
+			long requiredSwizzledSize = checked(sourceLayerStride * layerCount);
+			if (requiredSwizzledSize > data.Length)
+			{
+				throw new InvalidDataException(
+					$"Switch texture data is truncated. The layered mip layout requires {requiredSwizzledSize} bytes, but only {data.Length} are available.");
+			}
+			outputLength = Math.Max(data.Length, checked(outputLayerStride * layerCount));
+		}
+		catch (OverflowException exception)
+		{
+			throw new InvalidDataException("Switch texture layer layout exceeds the supported data range.", exception);
+		}
+
+		if (outputLength > System.Array.MaxLength)
+		{
+			throw new InvalidDataException($"Switch texture output requires {outputLength} bytes, which exceeds the supported array size.");
+		}
+
+		byte[] result = new byte[(int)outputLength];
+		for (int layer = 0; layer < layerCount; layer++)
+		{
+			long sourceMipOffset = checked((long)layer * sourceLayerStride);
+			long outputMipOffset = checked((long)layer * outputLayerStride);
+			foreach (MipLayout mip in mips)
+			{
+				ReadOnlySpan<byte> sourceMip = data.AsSpan(checked((int)sourceMipOffset), mip.SwizzledSize);
+				if (realFormat == texture.Format_C28E)
+				{
+					// The destination is zero-initialized, matching the old temporary mip buffer
+					// for padding bytes while avoiding one allocation and copy per mip.
+					UnswizzleMip(sourceMip, result.AsSpan(checked((int)outputMipOffset), mip.CorrectedLinearSize),
+						mip.WidthInBlocks, mip.HeightInBlocks, swizzledBlockByteSize, blocksPerTexel, mip.BlockHeight);
+				}
+				else
+				{
+					byte[] linearMip = new byte[mip.CorrectedLinearSize];
+					UnswizzleMip(sourceMip, linearMip,
+						mip.WidthInBlocks, mip.HeightInBlocks, swizzledBlockByteSize, blocksPerTexel, mip.BlockHeight);
+
+					if (blockDimensions.Height != 1 || swizzledBlockByteSize % 4 != 0)
+					{
+						throw new InvalidDataException($"Switch RGB format {texture.Format_C28E} cannot be converted from this block layout.");
+					}
+					int outputBlockByteSize = swizzledBlockByteSize / 4 * 3;
+					for (int y = 0; y < mip.HeightInBlocks; y++)
+					{
+						for (int x = 0; x < mip.WidthInBlocks; x++)
+						{
+							int sourceOffset = (y * mip.WidthInBlocks + x) * swizzledBlockByteSize;
+							int destinationOffset = checked((int)outputMipOffset) + (y * mip.WidthInBlocks + x) * outputBlockByteSize;
+							linearMip.AsSpan(sourceOffset, outputBlockByteSize)
+								.CopyTo(result.AsSpan(destinationOffset, outputBlockByteSize));
+						}
+					}
+				}
+				sourceMipOffset += mip.SwizzledSize;
+				outputMipOffset += mip.OutputLinearSize;
+			}
+		}
+
+		return result;
+	}
+
+	private static void UnswizzleMip(ReadOnlySpan<byte> source, Span<byte> destination, int widthInBlocks, int heightInBlocks,
+		int blockByteSize, int blocksPerTexel, int blockHeight)
+	{
+		int gobCountX = CeilDivide(checked(widthInBlocks * blockByteSize), TexelByteSize * GobXTexelCount);
+		int gobCountY = checked(CeilDivide(heightInBlocks, GobYTexelCount * blockHeight) * blockHeight);
+		long requiredLength;
+		try
+		{
+			requiredLength = checked((long)gobCountX * gobCountY * BlocksInGob * TexelByteSize);
+		}
+		catch (OverflowException exception)
+		{
+			throw new InvalidDataException("Switch texture GOB layout exceeds the supported data range.", exception);
+		}
+		if (requiredLength != source.Length)
+		{
+			throw new InvalidDataException($"Switch mip swizzle layout requires {requiredLength} bytes, but the mip declares {source.Length} bytes.");
+		}
+		int sourcePosition = 0;
+		for (int blockRow = 0; blockRow < gobCountY / blockHeight; blockRow++)
+		{
+			for (int gobColumn = 0; gobColumn < gobCountX; gobColumn++)
+			{
+				for (int gobLayer = 0; gobLayer < blockHeight; gobLayer++)
+				{
+					for (int gobIndex = 0; gobIndex < BlocksInGob; gobIndex++)
+					{
+						int destinationBlockX = (gobColumn * GobXTexelCount + GobXPoses[gobIndex]) * blocksPerTexel;
+						int destinationBlockY = (blockRow * blockHeight + gobLayer) * GobYTexelCount + GobYPoses[gobIndex];
+						for (int blockInTexel = 0; blockInTexel < blocksPerTexel; blockInTexel++)
+						{
+							int blockX = destinationBlockX + blockInTexel;
+							if (blockX < widthInBlocks && destinationBlockY < heightInBlocks)
+							{
+								int destinationPosition = (destinationBlockY * widthInBlocks + blockX) * blockByteSize;
+								source.Slice(sourcePosition + blockInTexel * blockByteSize, blockByteSize)
+									.CopyTo(destination.Slice(destinationPosition, blockByteSize));
+							}
+						}
+						sourcePosition += TexelByteSize;
+					}
+				}
+			}
+		}
+	}
+
+	private static int GetMipBlockHeight(int mipHeight, int blockHeightMip0)
+	{
+		int blockHeight = blockHeightMip0;
+		while (blockHeight > 1 && mipHeight <= (blockHeight / 2) * GobYTexelCount)
+		{
+			blockHeight /= 2;
+		}
+		return blockHeight;
+	}
+
+	private readonly record struct MipLayout(int WidthInBlocks, int HeightInBlocks,
+		int BlockHeight, int SwizzledSize, int CorrectedLinearSize, int OutputLinearSize);
+
 	private static Size? GetBlockDimensions(TextureFormat textureFormat) => textureFormat switch
 	{
 		TextureFormat.Alpha8 => new Size(1, 1),
@@ -215,14 +454,31 @@ public static class SwitchSwizzle
 
 	private static Size GetPaddedTextureDimensions(int width, int height, int blockWidth, int blockHeight, int gobsPerBlock)
 	{
-		width = CeilDivide(width, blockWidth * GobXTexelCount) * blockWidth * GobXTexelCount;
-		height = CeilDivide(height, blockHeight * GobYTexelCount * gobsPerBlock) * blockHeight * GobYTexelCount * gobsPerBlock;
-		return new Size(width, height);
+		if (width <= 0 || height <= 0 || gobsPerBlock <= 0)
+		{
+			throw new InvalidDataException("Switch texture dimensions and GOB height must be positive.");
+		}
+		try
+		{
+			width = checked(CeilDivide(width, blockWidth * GobXTexelCount) * blockWidth * GobXTexelCount);
+			int paddedHeightBlock = checked(blockHeight * GobYTexelCount * gobsPerBlock);
+			height = checked(CeilDivide(height, paddedHeightBlock) * paddedHeightBlock);
+			return new Size(width, height);
+		}
+		catch (OverflowException exception)
+		{
+			throw new InvalidDataException("Switch texture dimensions exceed the supported data range.", exception);
+		}
 	}
 
 	private static int GetTexelHeightByPlatformBlob(byte[] platformBlob, EndianType endianType)
 	{
-		return 1 << new EndianSpanReader(platformBlob.AsSpan(8), endianType).ReadInt32();
+		int exponent = new EndianSpanReader(platformBlob.AsSpan(8), endianType).ReadInt32();
+		if (exponent < 0 || exponent >= 31)
+		{
+			throw new InvalidDataException($"Invalid Switch GOB height exponent {exponent}.");
+		}
+		return 1 << exponent;
 	}
 
 	private static TextureFormat GetCorrectedSwitchTextureFormat(TextureFormat format) => format switch

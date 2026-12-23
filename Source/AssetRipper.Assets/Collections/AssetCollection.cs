@@ -15,13 +15,47 @@ public abstract class AssetCollection : IReadOnlyCollection<IUnityObjectBase>
 	protected AssetCollection(Bundle bundle)
 	{
 		dependencies.Add(this);
+		dependenciesView = dependencies.AsReadOnly();
 		Bundle = bundle;
 		bundle.AddCollection(this);
 	}
 
 	public Bundle Bundle { get; }
-	public string Name { get; protected set; } = string.Empty;
-	public string FilePath { get; set; } = string.Empty;
+	private string name = string.Empty;
+	private string filePath = string.Empty;
+
+	public string Name
+	{
+		get => name;
+		protected set
+		{
+			if (!StringComparer.Ordinal.Equals(name, value))
+			{
+				name = value;
+				IdentityRevision++;
+				Bundle.NotifyCollectionIdentityChanged();
+			}
+		}
+	}
+
+	public string FilePath
+	{
+		get => filePath;
+		set
+		{
+			if (!StringComparer.Ordinal.Equals(filePath, value))
+			{
+				filePath = value;
+				IdentityRevision++;
+				Bundle.NotifyCollectionIdentityChanged();
+			}
+		}
+	}
+
+	/// <summary>
+	/// Changes whenever the collection identity fields used by export disambiguation change.
+	/// </summary>
+	internal int IdentityRevision { get; private set; }
 	/// <summary>
 	/// The list of dependencies for this collection.
 	/// </summary>
@@ -29,8 +63,11 @@ public abstract class AssetCollection : IReadOnlyCollection<IUnityObjectBase>
 	/// The zeroth entry is <see langword="this"/> for correct correspondence with file indices.
 	/// Entries are null if they could not be found.
 	/// </remarks>
-	public IReadOnlyList<AssetCollection?> Dependencies => dependencies;
+	public IReadOnlyList<AssetCollection?> Dependencies => dependenciesView;
 	private readonly List<AssetCollection?> dependencies = new();
+	private readonly IReadOnlyList<AssetCollection?> dependenciesView;
+	private Dictionary<AssetCollection, int>? dependencyIndices;
+	private const int DependencyIndexThreshold = 4;
 	public IReadOnlyDictionary<long, IUnityObjectBase> Assets => assets;
 	private readonly Dictionary<long, IUnityObjectBase> assets = new();
 	public UnityVersion OriginalVersion { get; protected set; }
@@ -46,15 +83,18 @@ public abstract class AssetCollection : IReadOnlyCollection<IUnityObjectBase>
 
 	public int AddDependency(AssetCollection dependency)
 	{
-		int index = dependencies.IndexOf(dependency);
+		int index = FindDependencyIndex(dependency);
+
 		if (index >= 0)
 		{
 			return index;
 		}
 		else if (IsCompatibleDependency(dependency))
 		{
+			index = dependencies.Count;
 			dependencies.Add(dependency);
-			return dependencies.Count - 1;
+			dependencyIndices?.TryAdd(dependency, index);
+			return index;
 		}
 		else
 		{
@@ -64,6 +104,7 @@ public abstract class AssetCollection : IReadOnlyCollection<IUnityObjectBase>
 
 	protected void SetDependency(int index, AssetCollection? collection)
 	{
+		dependencyIndices = null;
 		if (index < 1)
 		{
 			throw new ArgumentOutOfRangeException(nameof(index));
@@ -82,6 +123,35 @@ public abstract class AssetCollection : IReadOnlyCollection<IUnityObjectBase>
 		}
 	}
 
+	private Dictionary<AssetCollection, int> CreateDependencyIndex()
+	{
+		Dictionary<AssetCollection, int> result = new(dependencies.Count);
+		for (int i = 0; i < dependencies.Count; i++)
+		{
+			if (dependencies[i] is { } dependency)
+			{
+				// IndexOf returns the first matching collection when dependency slots repeat.
+				result.TryAdd(dependency, i);
+			}
+		}
+		return result;
+	}
+
+	private int FindDependencyIndex(AssetCollection dependency)
+	{
+		if (dependencyIndices is null && dependencies.Count >= DependencyIndexThreshold)
+		{
+			dependencyIndices = CreateDependencyIndex();
+		}
+
+		if (dependencyIndices is not null)
+		{
+			return dependencyIndices.TryGetValue(dependency, out int index) ? index : -1;
+		}
+
+		return dependencies.IndexOf(dependency);
+	}
+
 	/// <summary>
 	/// Determines if the given dependency collection is referencable from this collection.
 	/// </summary>
@@ -96,7 +166,7 @@ public abstract class AssetCollection : IReadOnlyCollection<IUnityObjectBase>
 			return default;
 		}
 
-		int fileIndex = dependencies.IndexOf(asset.Collection);
+		int fileIndex = FindDependencyIndex(asset.Collection);
 		if (fileIndex < 0)
 		{
 			throw new ArgumentException($"Asset doesn't belong to this {nameof(AssetCollection)} or any of its dependencies", nameof(asset));

@@ -19,9 +19,12 @@ public class RequiredProperty
 		set => PropertyType = Enum.Parse<PropertyType>(value);
 	}
 	public PropertyType PropertyType { get; set; }
+	public int? TextureDimension { get; set; }
 
 	public bool IsMatch(ISerializedProperty property)
 	{
-		return PropertyName == property.Name && PropertyType.IsMatch(property.Type);
+		return PropertyName == property.Name
+			&& PropertyType.IsMatch(property.Type)
+			&& (!TextureDimension.HasValue || PropertyType == global::AssetRipper.Export.UnityProjects.Shaders.PropertyType.Texture && property.DefTexture.TexDim == TextureDimension.Value);
 	}
 }

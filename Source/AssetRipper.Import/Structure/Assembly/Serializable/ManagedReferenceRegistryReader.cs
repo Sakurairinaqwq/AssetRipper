@@ -69,6 +69,7 @@ internal static class ManagedReferenceRegistryReader
 		int count = ReadCount(ref frame, 16);
 		EndianSpanReader records = new(frame.ReadBytesExact(16 * count), reader.Type);
 		IUnityAssetBase[] entries = new IUnityAssetBase[count];
+		ManagedReferenceTypeResolution?[] resolvedTypes = new ManagedReferenceTypeResolution?[types.Length];
 		for (int i = 0; i < entries.Length; i++)
 		{
 			long rid = records.ReadInt64();
@@ -78,13 +79,47 @@ internal static class ManagedReferenceRegistryReader
 			{
 				throw new InvalidDataException($"Invalid managed reference record for rid {rid}: type {typeIndex}, size {size}.");
 			}
-			EndianSpanReader blob = new(frame.ReadBytesExact(size), reader.Type);
+			ReadOnlySpan<byte> blobData = frame.ReadBytesExact(size);
+			EndianSpanReader blob = new(blobData, reader.Type);
 			SerializableStructure type = typeIndex < 0 ? new(ManagedReferenceTypes.ReferencedManagedType, depth + 1, version) : types[typeIndex];
-			entries[i] = ReadReferencedObject(ref blob, version, flags, depth, resolver, type, rid);
-			blob.Align();
-			if (blob.Position != size)
+			try
 			{
-				throw new InvalidDataException($"Managed reference {rid} does not match its declared size of {size}.");
+				ManagedReferenceTypeResolution? resolvedType = null;
+				if (typeIndex >= 0)
+				{
+					resolvedType = resolvedTypes[typeIndex];
+					if (resolvedType is null)
+					{
+						try
+						{
+							resolvedType = ResolveReferencedObjectType(type, version, resolver);
+						}
+						catch (Exception exception) when (exception is not OutOfMemoryException)
+						{
+							resolvedType = new ManagedReferenceTypeResolution(null, exception.Message);
+						}
+						resolvedTypes[typeIndex] = resolvedType;
+					}
+				}
+				entries[i] = ReadReferencedObject(ref blob, version, flags, depth, resolver, type, rid, isFramed: true, resolvedType);
+				blob.Align();
+				if (blob.Position != size)
+				{
+					throw new InvalidDataException($"Managed reference {rid} does not match its declared size of {size}.");
+				}
+			}
+			catch (Exception exception) when (exception is not OutOfMemoryException)
+			{
+				// The record's explicit frame boundary allows us to preserve its bytes
+				// and continue reading the host even when a stale or incomplete type
+				// layout cannot consume the record safely.
+				SerializableStructure entry = new(ManagedReferenceTypes.ReferencedObject, depth, version);
+				entry[ManagedReferenceTypes.ReferenceIdFieldName].AsInt64 = rid;
+				entry[ManagedReferenceTypes.TypeFieldName].AsAsset = type;
+				entry[ManagedReferenceTypes.DataFieldName].AsAsset = new UnresolvedManagedReferenceData(
+					blobData, reader.Type, version, flags,
+					$"Could not deserialize framed managed reference {rid} as {type[ManagedReferenceTypes.ClassFieldName].AsString.String}. Reason: {exception.Message}");
+				entries[i] = entry;
 			}
 		}
 		if (frame.Position != frame.Length)
@@ -113,9 +148,11 @@ internal static class ManagedReferenceRegistryReader
 		int[] typeIndices = new int[entries.Length];
 		for (int i = 0; i < entries.Length; i++)
 		{
-			SerializableStructure type = ((SerializableStructure)entries[i])[ManagedReferenceTypes.TypeFieldName].AsStructure;
+			SerializableStructure entry = (SerializableStructure)entries[i];
+			SerializableStructure type = entry[ManagedReferenceTypes.TypeFieldName].AsStructure;
 			string name = type[ManagedReferenceTypes.ClassFieldName].AsString.String;
-			if (name.Length == 0)
+			bool hasUnresolvedData = entry[ManagedReferenceTypes.DataFieldName].AsAsset is UnresolvedManagedReferenceData;
+			if (name.Length == 0 && !hasUnresolvedData)
 			{
 				typeIndices[i] = -1;
 				continue;
@@ -141,7 +178,7 @@ internal static class ManagedReferenceRegistryReader
 		{
 			SerializableStructure entry = (SerializableStructure)entries[i];
 			long start = frame.Position;
-			entry[ManagedReferenceTypes.DataFieldName].AsStructure.Write(payload);
+			entry[ManagedReferenceTypes.DataFieldName].AsAsset.Write(payload);
 			payload.AlignStream();
 			long end = frame.Position;
 			frame.Position = recordPosition;
@@ -154,6 +191,31 @@ internal static class ManagedReferenceRegistryReader
 		writer.Write(FramedFormat);
 		writer.Write(checked((int)frame.Length));
 		frame.WriteTo(writer.BaseStream);
+	}
+
+	internal static void WriteTerminated(AssetWriter writer, IUnityAssetBase[] entries)
+	{
+		writer.Write(TerminatedFormat);
+		foreach (IUnityAssetBase entryAsset in entries)
+		{
+			SerializableStructure entry = (SerializableStructure)entryAsset;
+			SerializableStructure managedType = entry[ManagedReferenceTypes.TypeFieldName].AsStructure;
+			managedType.Write(writer);
+
+			string className = managedType[ManagedReferenceTypes.ClassFieldName].AsString.String;
+			string assemblyName = managedType[ManagedReferenceTypes.AssemblyFieldName].AsString.String;
+			if (className.Length > 0 && assemblyName.Length > 0)
+			{
+				entry[ManagedReferenceTypes.DataFieldName].AsAsset.Write(writer);
+			}
+		}
+
+		SerializableStructure terminus = new(ManagedReferenceTypes.ReferencedManagedType, 0);
+		terminus[ManagedReferenceTypes.ClassFieldName].AsString = TerminusClassName;
+		terminus[ManagedReferenceTypes.NamespaceFieldName].AsString = TerminusNamespace;
+		terminus[ManagedReferenceTypes.AssemblyFieldName].AsString = TerminusAssemblyName;
+		terminus.Write(writer);
+		writer.AlignStream();
 	}
 
 	private static IUnityAssetBase[] ReadTerminatedObjects(ref EndianSpanReader reader, UnityVersion version, TransferInstructionFlags flags, int depth, ITypeResolver resolver)
@@ -208,16 +270,16 @@ internal static class ManagedReferenceRegistryReader
 		return managedType;
 	}
 
-	private static SerializableStructure ReadReferencedObject(ref EndianSpanReader reader, UnityVersion version, TransferInstructionFlags flags, int depth, ITypeResolver resolver, SerializableStructure managedType, long referenceId)
+	private static SerializableStructure ReadReferencedObject(ref EndianSpanReader reader, UnityVersion version, TransferInstructionFlags flags, int depth, ITypeResolver resolver, SerializableStructure managedType, long referenceId, bool isFramed = false, ManagedReferenceTypeResolution? resolvedType = null)
 	{
 		SerializableStructure referencedObject = new(ManagedReferenceTypes.ReferencedObject, depth, version);
 		referencedObject[ManagedReferenceTypes.ReferenceIdFieldName].AsInt64 = referenceId;
 		referencedObject[ManagedReferenceTypes.TypeFieldName].AsAsset = managedType;
-		referencedObject[ManagedReferenceTypes.DataFieldName].AsAsset = ReadReferencedObjectData(ref reader, version, flags, depth + 1, resolver, managedType, referenceId);
+		referencedObject[ManagedReferenceTypes.DataFieldName].AsAsset = ReadReferencedObjectData(ref reader, version, flags, depth + 1, resolver, managedType, referenceId, isFramed, resolvedType);
 		return referencedObject;
 	}
 
-	private static IUnityAssetBase ReadReferencedObjectData(ref EndianSpanReader reader, UnityVersion version, TransferInstructionFlags flags, int depth, ITypeResolver resolver, SerializableStructure managedType, long referenceId)
+	private static IUnityAssetBase ReadReferencedObjectData(ref EndianSpanReader reader, UnityVersion version, TransferInstructionFlags flags, int depth, ITypeResolver resolver, SerializableStructure managedType, long referenceId, bool isFramed, ManagedReferenceTypeResolution? resolvedType)
 	{
 		string className = managedType[ManagedReferenceTypes.ClassFieldName].AsString.String;
 		string assemblyName = managedType[ManagedReferenceTypes.AssemblyFieldName].AsString.String;
@@ -228,16 +290,48 @@ internal static class ManagedReferenceRegistryReader
 		}
 
 		string namespaceName = managedType[ManagedReferenceTypes.NamespaceFieldName].AsString.String;
-		ScriptIdentifier scriptID = new(SpecialFileNames.RemoveAssemblyFileExtension(assemblyName), namespaceName, className);
-		if (!resolver.TryGetSerializableType(scriptID, version, out SerializableType? serializableType, out string? failureReason))
+		SerializableType? serializableType;
+		string? failureReason;
+		if (resolvedType is { } cachedType)
 		{
-			throw new InvalidDataException($"Could not resolve the referenced type {scriptID.UniqueName}. Reason: {failureReason}");
+			serializableType = cachedType.Type;
+			failureReason = cachedType.FailureReason;
+		}
+		else
+		{
+			ManagedReferenceTypeResolution resolution = ResolveReferencedObjectType(managedType, version, resolver);
+			serializableType = resolution.Type;
+			failureReason = resolution.FailureReason;
+		}
+
+		if (serializableType is null)
+		{
+			ScriptIdentifier scriptID = new(SpecialFileNames.RemoveAssemblyFileExtension(assemblyName), namespaceName, className);
+			string message = $"Could not resolve the referenced type {scriptID.UniqueName}. Reason: {failureReason}";
+			if (isFramed)
+			{
+				return new UnresolvedManagedReferenceData(reader.ReadBytesExact(reader.Length - reader.Position), reader.Type, version, flags, message);
+			}
+			throw new InvalidDataException(message);
 		}
 
 		SerializableStructure data = new(serializableType, depth);
 		data.Read(ref reader, version, flags, resolver);
 		return data;
 	}
+
+	private static ManagedReferenceTypeResolution ResolveReferencedObjectType(SerializableStructure managedType, UnityVersion version, ITypeResolver resolver)
+	{
+		string className = managedType[ManagedReferenceTypes.ClassFieldName].AsString.String;
+		string namespaceName = managedType[ManagedReferenceTypes.NamespaceFieldName].AsString.String;
+		string assemblyName = managedType[ManagedReferenceTypes.AssemblyFieldName].AsString.String;
+		ScriptIdentifier scriptID = new(SpecialFileNames.RemoveAssemblyFileExtension(assemblyName), namespaceName, className);
+		return resolver.TryGetSerializableType(scriptID, version, out SerializableType? type, out string? failureReason)
+			? new ManagedReferenceTypeResolution(type, null)
+			: new ManagedReferenceTypeResolution(null, failureReason);
+	}
+
+	private readonly record struct ManagedReferenceTypeResolution(SerializableType? Type, string? FailureReason);
 
 	private static bool IsTerminus(SerializableStructure managedType)
 	{

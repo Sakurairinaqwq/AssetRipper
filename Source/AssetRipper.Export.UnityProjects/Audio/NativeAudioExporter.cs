@@ -25,16 +25,27 @@ public class NativeAudioExporter : BinaryAssetExporter
 	{
 		IAudioClip audioClip = (IAudioClip)asset;
 
-		byte[] data = audioClip.GetAudioData();
-		if (data.Length == 0)
+		if (audioClip.Has_AudioData() && audioClip.AudioData.Length > 0)
 		{
-			Logger.Log(LogType.Warning, LogCategory.Export, $"Can't export '{audioClip.GetBestName()}' because no valid data was found");
-			return false;
-		}
-		else
-		{
-			fileSystem.File.WriteAllBytes(path, data);
+			byte[] audioData = audioClip.AudioData;
+			AtomicExportFile.WriteAtomically(fileSystem, path, output => output.Write(audioData));
 			return true;
 		}
+
+		if (audioClip.Has_Resource() && audioClip.Resource is { } resource
+			&& resource.IsSet() && resource.CheckIntegrity(audioClip.Collection))
+		{
+			AtomicExportFile.WriteAtomically(fileSystem, path, output =>
+			{
+				if (!resource.TryCopyContentTo(audioClip.Collection, output))
+				{
+					throw new IOException($"Could not copy audio data for '{audioClip.GetBestName()}'.");
+				}
+			});
+			return true;
+		}
+
+		Logger.Log(LogType.Warning, LogCategory.Export, $"Can't export '{audioClip.GetBestName()}' because no valid data was found");
+		return false;
 	}
 }

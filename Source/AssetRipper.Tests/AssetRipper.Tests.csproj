@@ -9,13 +9,18 @@
 	</PropertyGroup>
 
 	<ItemGroup>
-		<PackageReference Include="TUnit" Version="1.90.6" />
+		<PackageReference Include="TUnit" Version="1.92.1" />
 	</ItemGroup>
 
 	<ItemGroup>
 		<ProjectReference Include="..\AssetRipper.Export.PrimaryContent\AssetRipper.Export.PrimaryContent.csproj" />
 		<ProjectReference Include="..\AssetRipper.Export.UnityProjects\AssetRipper.Export.UnityProjects.csproj" />
 		<ProjectReference Include="..\UnityEngine\UnityEngine.csproj" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<EmbeddedResource Include="..\AssetRipper.IO.Files.Tests\Samples\arknights-2.5.04-custom-compression.unityfs"
+			LogicalName="AssetRipper.Tests.Samples.arknights-2.5.04-custom-compression.unityfs" />
 	</ItemGroup>
 
 </Project>
